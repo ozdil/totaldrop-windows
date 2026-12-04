@@ -61,28 +61,30 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Button
+                    <ToggleButton
                         x:Name="FilesModeButton"
                         Grid.Column="0"
                         HorizontalAlignment="Stretch"
+                        IsChecked="{x:Bind ViewModel.IsFilesMode, Mode=OneWay}"
                         Click="OnSwitchToFilesModeClick"
                         AutomationProperties.Name="{x:Bind ViewModel.Strings.SendTitle, Mode=OneWay}">
                         <TextBlock
                             Text="{x:Bind ViewModel.Strings.SendTitle, Mode=OneWay}"
                             TextWrapping="Wrap"
                             IsTextScaleFactorEnabled="True" />
-                    </Button>
-                    <Button
+                    </ToggleButton>
+                    <ToggleButton
                         x:Name="TextModeButton"
                         Grid.Column="1"
                         HorizontalAlignment="Stretch"
+                        IsChecked="{x:Bind ViewModel.IsTextMode, Mode=OneWay}"
                         Click="OnSwitchToTextModeClick"
                         AutomationProperties.Name="{x:Bind ViewModel.Strings.SendText, Mode=OneWay}">
                         <TextBlock
                             Text="{x:Bind ViewModel.Strings.SendText, Mode=OneWay}"
                             TextWrapping="Wrap"
                             IsTextScaleFactorEnabled="True" />
-                    </Button>
+                    </ToggleButton>
                 </Grid>
 
                 <!-- Files Mode Selection -->
@@ -134,6 +136,7 @@
                                     x:Name="AddFolderButton"
                                     Grid.Column="1"
                                     Click="OnAddFolderClick"
+                                    ToolTipService.ToolTip="{x:Bind ViewModel.Strings.PickTitle, Mode=OneWay}"
                                     AutomationProperties.Name="{x:Bind ViewModel.Strings.PickTitle, Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <SymbolIcon Symbol="Folder" />
@@ -198,7 +201,7 @@
                                             Grid.Column="2"
                                             Tag="{x:Bind}"
                                             Click="OnRemoveItemClick"
-                                            AutomationProperties.Name="{x:Bind SafeDisplayName}">
+                                            AutomationProperties.Name="{x:Bind RemoveAccessibleName, Mode=OneWay}">
                                             <SymbolIcon Symbol="Cancel" />
                                         </Button>
                                     </Grid>

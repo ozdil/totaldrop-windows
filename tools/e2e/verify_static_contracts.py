@@ -873,7 +873,7 @@ def check_csproj_and_aot_contracts(root: Path, milestone: str = "M1") -> None:
     xaml_files = iter_app_files(root, "*.xaml")
     has_disable_marshalling = False
     bridge_imports_found = 0
-    allowed_sys_dlls = {"kernel32.dll", "shell32.dll", "ole32.dll"}
+    allowed_sys_dlls = {"kernel32.dll", "shell32.dll", "ole32.dll", "user32.dll"}
 
     for cs in cs_files:
         rel = cs.relative_to(root)

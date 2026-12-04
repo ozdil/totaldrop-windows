@@ -32,9 +32,12 @@ public partial class App : Application
     private const int NamedPipeChunkBytes = 16 * 1024;
     private const int MaxFirstPipeRetryAttempts = 5;
     private static readonly TimeSpan NamedPipeReadTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan NamedPipeForwardTimeout = TimeSpan.FromSeconds(3);
 
+    private AppInstance? _mainInstance;
     private MainWindow? _mainWindow;
     private CancellationTokenSource? _ipcCts;
+    private Task? _ipcListenerTask;
 
     public App()
     {
@@ -49,26 +52,25 @@ public partial class App : Application
         AppInstance mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
         if (!mainInstance.IsCurrent)
         {
-            // Single-window rule (ADR 0016): forward protocol/share/Explorer/toast
-            // activations to the already-open window and exit immediately.
-            try
+            // Single-window rule (ADR 0016):
+            // Windows App SDK AppInstance.RedirectActivationToAsync cannot redirect
+            // process-bound ShareTarget WinRT ShareOperation objects, so extract the
+            // payload locally and stream the framed envelope over our CurrentUserOnly
+            // Named Pipe before completing the ShareOperation cleanly.
+            if (activated.Kind == ExtendedActivationKind.ShareTarget
+                && activated.Data is IShareTargetActivatedEventArgs shareArgs)
             {
-                await mainInstance.RedirectActivationToAsync(activated);
+                await ForwardShareTargetToRunningInstanceAsync(shareArgs.ShareOperation);
             }
-            catch (Exception ex)
+            else
             {
-                Debug.WriteLine($"Single-instance redirection failed: {ex.Message}");
-                if (activated.Kind == ExtendedActivationKind.ShareTarget
-                    && activated.Data is IShareTargetActivatedEventArgs shareArgs)
+                try
                 {
-                    try
-                    {
-                        shareArgs.ShareOperation.ReportCompleted();
-                    }
-                    catch (Exception)
-                    {
-                        // Ignore WinRT share-broker teardown errors during exit.
-                    }
+                    await mainInstance.RedirectActivationToAsync(activated);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Single-instance redirection failed: {ex.Message}");
                 }
             }
 
@@ -76,6 +78,7 @@ public partial class App : Application
             return;
         }
 
+        _mainInstance = mainInstance;
         mainInstance.Activated += OnRedirectedActivation;
 
         _mainWindow = new MainWindow();
@@ -93,25 +96,96 @@ public partial class App : Application
         }
     }
 
+    private static async Task ForwardShareTargetToRunningInstanceAsync(ShareOperation shareOperation)
+    {
+        bool dataRetrieved = false;
+        try
+        {
+            shareOperation.ReportStarted();
+            ShareTargetInput input = await ExtractShareTargetInputAsync(shareOperation.Data);
+            shareOperation.ReportDataRetrieved();
+            dataRetrieved = true;
+
+            byte[] frame = ShareTargetRouter.BuildEnvelopeFrame(input, (uint)Environment.ProcessId);
+            uint sessionId = 0;
+            if (OperatingSystem.IsWindows()
+                && !NativeBridge.ProcessIdToSessionId((uint)Environment.ProcessId, out sessionId))
+            {
+                sessionId = 0;
+            }
+
+            string pipeName = $@"LOCAL\app.totaldrop.TotalDrop.v1.{sessionId}";
+            using CancellationTokenSource cts = new(NamedPipeForwardTimeout);
+            await using NamedPipeClientStream client = new(
+                ".",
+                pipeName,
+                PipeDirection.Out,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await client.ConnectAsync(cts.Token);
+            await client.WriteAsync(frame, cts.Token);
+            await client.FlushAsync(cts.Token);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Warm ShareTarget IPC forwarding failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!dataRetrieved)
+            {
+                try
+                {
+                    shareOperation.ReportDataRetrieved();
+                }
+                catch (Exception)
+                {
+                    // Ignore WinRT share-broker teardown errors during exit.
+                }
+            }
+
+            try
+            {
+                shareOperation.ReportCompleted();
+            }
+            catch (Exception)
+            {
+                // Ignore WinRT share-broker teardown errors during exit.
+            }
+        }
+    }
+
     private void OnRedirectedActivation(object? sender, AppActivationArguments e)
     {
-        if (_mainWindow is null)
+        MainWindow? window = _mainWindow;
+        if (window is null || window.IsClosed)
         {
             return;
         }
 
-        _mainWindow.DispatcherQueue.TryEnqueue(async () =>
+        try
         {
-            try
+            window.DispatcherQueue.TryEnqueue(async () =>
             {
-                _mainWindow.BringToForeground();
-                await DispatchActivationAsync(e, isRedirected: true);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"Redirected activation dispatch failed: {ex.Message}");
-            }
-        });
+                if (window.IsClosed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    window.BringToForeground();
+                    await DispatchActivationAsync(e, isRedirected: true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Redirected activation dispatch failed: {ex.Message}");
+                }
+            });
+        }
+        catch (Exception)
+        {
+            // Ignore shutdown races if the DispatcherQueue has already closed.
+        }
     }
 
     private async Task DispatchActivationAsync(AppActivationArguments activation, bool isRedirected)
@@ -272,10 +346,14 @@ public partial class App : Application
             tokens.Add(current.ToString());
         }
 
-        if (tokens.Count > 0
-            && GetWin32FileName(tokens[0]).Equals("totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase))
+        if (tokens.Count > 0)
         {
-            tokens.RemoveAt(0);
+            ReadOnlySpan<char> argv0 = GetWin32FileName(tokens[0]);
+            if (argv0.Equals("totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase)
+                || argv0.Equals("totaldrop-winui", StringComparison.OrdinalIgnoreCase))
+            {
+                tokens.RemoveAt(0);
+            }
         }
 
         return [.. tokens];
@@ -357,7 +435,7 @@ public partial class App : Application
 
         string pipeName = $@"LOCAL\app.totaldrop.TotalDrop.v1.{sessionId}";
 
-        _ = Task.Run(async () =>
+        _ipcListenerTask = Task.Run(async () =>
         {
             byte[] buffer = new byte[NamedPipeChunkBytes];
             int firstPipeFailures = 0;
@@ -384,7 +462,7 @@ public partial class App : Application
                         try
                         {
                             MainWindow? window = _mainWindow;
-                            if (window is null)
+                            if (window is null || window.IsClosed)
                             {
                                 continue;
                             }
@@ -515,18 +593,37 @@ public partial class App : Application
 
     private static bool DispatchNamedPipeChunk(MainWindow window, ReadOnlySpan<byte> chunk)
     {
-        if (!window.TryIngestNamedPipeChunk(chunk, out RouterDecisionDto[] decisions))
+        if (window.IsClosed || !window.TryIngestNamedPipeChunk(chunk, out RouterDecisionDto[] decisions))
         {
             return false;
         }
 
         if (decisions.Length > 0)
         {
-            window.DispatcherQueue.TryEnqueue(() =>
+            try
             {
-                window.BringToForeground();
-                window.ApplyRouterDecisions(decisions);
-            });
+                window.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (window.IsClosed)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        window.BringToForeground();
+                        window.ApplyRouterDecisions(decisions);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Named pipe decision dispatch failed: {ex.Message}");
+                    }
+                });
+            }
+            catch (Exception)
+            {
+                // Ignore shutdown races if the DispatcherQueue has already closed.
+            }
         }
 
         return true;
@@ -534,11 +631,50 @@ public partial class App : Application
 
     private void OnMainWindowClosed(object sender, WindowEventArgs args)
     {
-        _ipcCts?.Cancel();
-        _ipcCts?.Dispose();
-        _ipcCts = null;
+        if (_mainInstance is not null)
+        {
+            _mainInstance.Activated -= OnRedirectedActivation;
+            _mainInstance = null;
+        }
 
-        _mainWindow?.ShutdownActiveSessions();
+        CancellationTokenSource? ipcCts = _ipcCts;
+        _ipcCts = null;
+        if (ipcCts is not null)
+        {
+            try
+            {
+                ipcCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore if already disposed.
+            }
+        }
+
+        Task? listenerTask = _ipcListenerTask;
+        _ipcListenerTask = null;
+        if (listenerTask is not null)
+        {
+            try
+            {
+                _ = listenerTask.Wait(TimeSpan.FromMilliseconds(300));
+            }
+            catch (Exception)
+            {
+                // Ignore cancellation or background task shutdown exceptions.
+            }
+        }
+
+        ipcCts?.Dispose();
+
+        MainWindow? window = _mainWindow;
+        _mainWindow = null;
+        if (window is not null)
+        {
+            window.Closed -= OnMainWindowClosed;
+            window.ShutdownActiveSessions();
+            window.DisposeSystemIntegrations();
+        }
 
         try
         {
@@ -548,8 +684,6 @@ public partial class App : Application
         {
             // Design-time preview without staged native DLL.
         }
-
-        _mainWindow?.DisposeSystemIntegrations();
     }
 
     private sealed class WinRtShareOperationAdapter(ShareOperation shareOperation) : IShareOperationLifecycle
