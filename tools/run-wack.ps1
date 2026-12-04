@@ -153,6 +153,12 @@ function Assert-WackInteractivePreconditions {
         throw "WACK (appcert.exe) requires an interactive Windows 11 desktop session."
     }
 
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw "WACK (appcert.exe) requires an elevated Administrator PowerShell session. Re-run from 'Run as Administrator'."
+    }
+
     $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
     if ($sessionId -eq 0) {
         throw "WACK cannot run in Session 0 (headless service or non-interactive CI runner). Run from an interactive Windows 11 desktop session."
@@ -175,7 +181,40 @@ function Assert-WackInteractivePreconditions {
     if (-not ($landscapeOk -or $portraitOk)) {
         throw "WACK requires a physical display resolution >= 1024x768 (or >= 768x1024 portrait); detected ${width}x${height}."
     }
-    Write-Host "    WACK preconditions OK: SessionId=$sessionId, EnableLUA=1, Display=${width}x${height}"
+    Write-Host "    WACK preconditions OK: Elevated=True, SessionId=$sessionId, EnableLUA=1, Display=${width}x${height}"
+}
+
+function Assert-WackPackageSignedAndTrusted {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PackageFile
+    )
+
+    $sig = Get-AuthenticodeSignature -FilePath $PackageFile
+    if ($null -eq $sig -or $sig.Status -eq "NotSigned" -or $null -eq $sig.SignerCertificate) {
+        throw (
+            "Package '$PackageFile' is unsigned (Status=$($sig.Status)). " +
+            "Windows App Certification Kit (appcert.exe) rejects unsigned packages with 0x800B0100 (TRUST_E_NOSIGNATURE). " +
+            "Microsoft Store .msixbundle artifacts are intentionally unsigned for Partner Center upload: " +
+            "copy the bundle to a temporary scratch path, sign ONLY the scratch copy with an ephemeral certificate " +
+            "matching Identity/@Publisher, import the public .cer into LocalMachine\TrustedPeople, run WACK on the " +
+            "scratch copy, and remove the ephemeral certificate and scratch copy immediately afterward (see docs/microsoft-store-release.md Section 4)."
+        )
+    }
+
+    if ($sig.Status -in @("HashMismatch", "NotSupportedFileFormat")) {
+        throw "Package '$PackageFile' has an invalid Authenticode signature (Status=$($sig.Status): $($sig.StatusMessage))."
+    }
+
+    if ($sig.Status -ne "Valid") {
+        throw (
+            "Package '$PackageFile' is signed by '$($sig.SignerCertificate.Subject)' but its certificate is not trusted on this machine " +
+            "(Status=$($sig.Status): $($sig.StatusMessage)). Import the public certificate into LocalMachine\TrustedPeople " +
+            "for the duration of the WACK run, then remove it after WACK completes."
+        )
+    }
+
+    Write-Host "    Package signature OK: Subject=$($sig.SignerCertificate.Subject), Status=$($sig.Status)"
 }
 
 function Get-XmlAttributeValues {
@@ -429,6 +468,7 @@ if (-not [string]::IsNullOrWhiteSpace($reportParent)) {
 }
 
 Assert-WackInteractivePreconditions
+Assert-WackPackageSignedAndTrusted -PackageFile $resolvedPackage
 $appCert = Resolve-AppCertExe -ExplicitPath $AppCertPath
 Write-Host "==> Running Windows App Certification Kit (WACK)..."
 Write-Host "    appcert: $appCert"

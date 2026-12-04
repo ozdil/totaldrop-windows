@@ -332,7 +332,7 @@ lib.totaldrop_win_router_create.argtypes = [
     ctypes.c_char_p,
     ctypes.c_char_p,
     ctypes.c_char_p,
-    ctypes.c_bool,
+    ctypes.c_uint8,
 ]
 lib.totaldrop_win_router_create.restype = ctypes.c_uint64
 
@@ -352,7 +352,7 @@ lib.totaldrop_win_router_update_locale_json.restype = ctypes.c_void_p
 
 lib.totaldrop_win_router_set_animations_json.argtypes = [
     ctypes.c_uint64,
-    ctypes.c_bool,
+    ctypes.c_uint8,
 ]
 lib.totaldrop_win_router_set_animations_json.restype = ctypes.c_void_p
 
@@ -460,7 +460,7 @@ assert lib.totaldrop_win_session_cancel(0) == -3
 assert lib.totaldrop_win_session_destroy(0) == -3
 
 # Phase 3 router live C ABI smoke test
-router_id = lib.totaldrop_win_router_create(1, b"en-US", b"en-US", None, True)
+router_id = lib.totaldrop_win_router_create(1, b"en-US", b"en-US", None, 1)
 assert router_id > 0, f"expected non-zero router handle, got {router_id}"
 
 initial_ndjson = take_str(lib.totaldrop_win_router_drain_ndjson(router_id))
@@ -478,7 +478,7 @@ act_msg = take_json(
 assert act_msg.get("kind") == "mark_animation_state"
 assert act_msg.get("data", {}).get("animate") is True
 
-anim_off = take_json(lib.totaldrop_win_router_set_animations_json(router_id, False))
+anim_off = take_json(lib.totaldrop_win_router_set_animations_json(router_id, 0))
 assert anim_off.get("data", {}).get("animate") is False
 
 idle_msg = take_json(lib.totaldrop_win_router_set_activity_json(router_id, b'{"state":"idle"}'))
@@ -1945,8 +1945,12 @@ def verify_manifest_extensions(manifest_root: ET.Element) -> None:
                 f"AppxManifest.xml <Properties> must contain exactly 1 <{prop_tag}> "
                 f"(doc={len(doc_tags)}, direct={len(direct_tags)})"
             )
-        if not (direct_tags[0].text or "").strip():
+        prop_val = (direct_tags[0].text or "").strip()
+        if not prop_val:
             raise ValueError(f"AppxManifest.xml <Properties>/<{prop_tag}> must be non-empty")
+        _check_no_control_or_bidi(prop_val, f"AppxManifest.xml <Properties>/<{prop_tag}>")
+        if len(prop_val) > 256:
+            raise ValueError(f"AppxManifest.xml <Properties>/<{prop_tag}> exceeds 256 characters")
 
     # 0b. <Dependencies> exact Windows.Desktop >= 10.0.19041.0 and Microsoft.WindowsAppRuntime.1.8.
     doc_deps = manifest_root.findall(f".//{appx_ns}Dependencies")
@@ -2683,6 +2687,10 @@ def verify_msix_archive(
 
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{label}: AppxSignature.p7x is empty")
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+            raise ValueError(
+                f"{label}: Store-mode MSIX must be unsigned (unexpected AppxSignature.p7x found)"
+            )
 
         asset_entries = {n for n in names if n.lower().startswith("assets/") and not n.endswith("/")}
         expected_asset_entries = {f"Assets/{name}" for name in EXPECTED_ASSETS}
@@ -2908,6 +2916,10 @@ def verify_msixbundle_archive(
             raise ValueError(f"{label}: .msixbundle missing required OPC entries: {missing}")
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{label}: AppxSignature.p7x is empty")
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+            raise ValueError(
+                f"{label}: Store-mode .msixbundle must be unsigned (unexpected AppxSignature.p7x found)"
+            )
 
         forbidden_bundle_exts = FORBIDDEN_KEY_EXTS + (".pdb", ".resw")
         bad_entries = [n for n in raw_names if n.lower().endswith(forbidden_bundle_exts)]

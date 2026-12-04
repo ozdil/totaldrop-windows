@@ -724,7 +724,7 @@ $EffectivePublisherDisplayName = if (-not [string]::IsNullOrWhiteSpace($StorePub
 }
 
 Assert-NoControlOrBidiChars -Value $EffectiveIdentityName -Label "IdentityName"
-if ($EffectiveIdentityName -notmatch '^[A-Za-z0-9.-]{3,50}$') {
+if ($EffectiveIdentityName -notmatch '\A[A-Za-z0-9.-]{3,50}\z') {
     throw "Invalid Identity Name '$EffectiveIdentityName'. Expected 3..50 ASCII alphanumeric, dot, or hyphen characters."
 }
 Assert-X500Publisher -Publisher $EffectivePublisher
@@ -734,6 +734,9 @@ if ([string]::IsNullOrWhiteSpace($EffectivePublisherDisplayName) -or $EffectiveP
 Assert-NoControlOrBidiChars -Value $EffectivePublisherDisplayName -Label "PublisherDisplayName"
 
 if ($StoreMode) {
+    if ($SelfSignEphemeral) {
+        throw "-StoreMode and -SelfSignEphemeral are mutually exclusive. Microsoft Store submissions must be unsigned so Microsoft Store signs the package during ingestion."
+    }
     $isPlaceholderIdentity = Test-PlaceholderTestIdentity -IdentityName $EffectiveIdentityName -Publisher $EffectivePublisher
     if ($isPlaceholderIdentity -and -not $AllowTestIdentity) {
         throw "Refusing placeholder test identity (Name='$EffectiveIdentityName', Publisher='$EffectivePublisher') in -StoreMode. Supply Partner Center -StoreIdentityName / -StorePublisher or pass -AllowTestIdentity for dry-runs."
@@ -836,7 +839,6 @@ try {
     if ($EmitSymbols) {
         $publishArgs += @(
             "-p:DebugSymbols=true",
-            "-p:DebugType=portable",
             "-p:NativeDebugSymbols=true",
             "-p:StripSymbols=false",
             "-p:CopyOutputSymbolsToPublishDirectory=true"

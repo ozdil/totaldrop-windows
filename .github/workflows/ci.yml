@@ -24,6 +24,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  PYTHONUTF8: "1"
 
 jobs:
   rust-bridge:
@@ -353,6 +354,11 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
+          [xml]$manifest = Get-Content -LiteralPath "target-x86_64\Package.x64.appxmanifest" -Raw
+          $expectedSubject = $manifest.Package.Identity.Publisher
+          if ([string]::IsNullOrWhiteSpace($expectedSubject)) {
+            throw "Failed to read Identity/@Publisher from target-x86_64\Package.x64.appxmanifest."
+          }
           $msix = (Resolve-Path -LiteralPath "dist\TotalDrop_0.1.1.0_x64.msix").Path
           $sig = Get-AuthenticodeSignature -FilePath $msix
           Write-Host "Authenticode Status: $($sig.Status)"
@@ -362,8 +368,8 @@ jobs:
           }
           Write-Host "Authenticode Subject: $($sig.SignerCertificate.Subject)"
           Write-Host "Authenticode Algorithm: $($sig.SignerCertificate.SignatureAlgorithm.FriendlyName)"
-          if ($sig.SignerCertificate.Subject -ne "CN=TotalDrop") {
-            throw "Expected Subject 'CN=TotalDrop', got '$($sig.SignerCertificate.Subject)'."
+          if ($sig.SignerCertificate.Subject -ne $expectedSubject) {
+            throw "Expected Subject '$expectedSubject', got '$($sig.SignerCertificate.Subject)'."
           }
           if ($sig.SignerCertificate.SignatureAlgorithm.FriendlyName -notmatch "sha256") {
             throw "Expected SHA-256 signature algorithm, got '$($sig.SignerCertificate.SignatureAlgorithm.FriendlyName)'."
@@ -382,7 +388,7 @@ jobs:
             dist/TotalDrop_0.1.1.0_x64.msix
             dist/SHA256SUMS
           if-no-files-found: error
-      - name: Run headless Windows .NET 10 E2E unit & M3 integration tests (22/23)
+      - name: Run headless Windows x64 .NET 10 E2E unit & M3 integration tests
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
@@ -456,6 +462,11 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
+          [xml]$manifest = Get-Content -LiteralPath "target-arm64\Package.arm64.appxmanifest" -Raw
+          $expectedSubject = $manifest.Package.Identity.Publisher
+          if ([string]::IsNullOrWhiteSpace($expectedSubject)) {
+            throw "Failed to read Identity/@Publisher from target-arm64\Package.arm64.appxmanifest."
+          }
           $msix = (Resolve-Path -LiteralPath "dist\TotalDrop_0.1.1.0_arm64.msix").Path
           $sig = Get-AuthenticodeSignature -FilePath $msix
           Write-Host "Authenticode Status: $($sig.Status)"
@@ -465,8 +476,8 @@ jobs:
           }
           Write-Host "Authenticode Subject: $($sig.SignerCertificate.Subject)"
           Write-Host "Authenticode Algorithm: $($sig.SignerCertificate.SignatureAlgorithm.FriendlyName)"
-          if ($sig.SignerCertificate.Subject -ne "CN=TotalDrop") {
-            throw "Expected Subject 'CN=TotalDrop', got '$($sig.SignerCertificate.Subject)'."
+          if ($sig.SignerCertificate.Subject -ne $expectedSubject) {
+            throw "Expected Subject '$expectedSubject', got '$($sig.SignerCertificate.Subject)'."
           }
           if ($sig.SignerCertificate.SignatureAlgorithm.FriendlyName -notmatch "sha256") {
             throw "Expected SHA-256 signature algorithm, got '$($sig.SignerCertificate.SignatureAlgorithm.FriendlyName)'."
@@ -485,6 +496,23 @@ jobs:
             dist/TotalDrop_0.1.1.0_arm64.msix
             dist/SHA256SUMS
           if-no-files-found: error
+      - name: Run headless Windows ARM64 .NET 10 E2E unit & M3 integration tests
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+          Push-Location ui-winui3-fluent2
+          try {
+            $env:TOTALDROP_FFI_DLL_PATH = (Resolve-Path -LiteralPath "..\target\aarch64-pc-windows-msvc\release\totaldrop_windows_ffi.dll").Path
+            Write-Host "Using native FFI DLL: $($env:TOTALDROP_FFI_DLL_PATH)"
+            dotnet test TotalDrop.WinUI.Tests\TotalDrop.WinUI.Tests.csproj -c Release --filter "FullyQualifiedName!~LoopbackRelayTransferTests" --blame-hang-timeout 2m --verbosity normal
+            if ($LASTEXITCODE -ne 0) {
+              throw "TotalDrop.WinUI.Tests (ARM64) failed with exit code $LASTEXITCODE"
+            }
+          }
+          finally {
+            Pop-Location
+          }
 
   deny:
     name: Dependencies (cargo-deny)
