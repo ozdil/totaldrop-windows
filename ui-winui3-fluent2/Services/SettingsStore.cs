@@ -37,6 +37,7 @@ public sealed partial class SettingsStore
     private readonly object _sync = new();
     private readonly string _directoryPath;
     private BridgeNetworkConfigDto _current;
+    private WindowBounds? _windowBounds;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
@@ -85,6 +86,17 @@ public sealed partial class SettingsStore
         }
     }
 
+    public WindowBounds? CurrentWindowBounds
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _windowBounds;
+            }
+        }
+    }
+
     public bool CanResetServer =>
         !string.Equals(Current.RendezvousServer, DefaultRendezvousServer, StringComparison.Ordinal);
 
@@ -109,7 +121,7 @@ public sealed partial class SettingsStore
                 "TotalDrop")
             : directoryOverride;
         SettingsPath = Path.Combine(_directoryPath, "settings.json");
-        _current = loadFromDisk ? Load() : CreateDefaultConfig();
+        _current = loadFromDisk ? LoadLocked() : CreateDefaultConfig();
     }
 
     public static BridgeNetworkConfigDto CreateDefaultConfig() =>
@@ -138,6 +150,7 @@ public sealed partial class SettingsStore
     private BridgeNetworkConfigDto LoadLocked()
     {
         BridgeNetworkConfigDto defaults = CreateDefaultConfig();
+        _windowBounds = null;
         if (!File.Exists(SettingsPath))
         {
             return defaults;
@@ -163,6 +176,22 @@ public sealed partial class SettingsStore
             if (parsed is null)
             {
                 return defaults;
+            }
+
+            if (parsed.WindowX.HasValue
+                && parsed.WindowY.HasValue
+                && parsed.WindowWidth.HasValue
+                && parsed.WindowHeight.HasValue)
+            {
+                WindowBounds loadedBounds = new(
+                    parsed.WindowX.Value,
+                    parsed.WindowY.Value,
+                    parsed.WindowWidth.Value,
+                    parsed.WindowHeight.Value);
+                if (WindowBoundsPlanner.IsValidSavedBounds(loadedBounds))
+                {
+                    _windowBounds = loadedBounds;
+                }
             }
 
             string rendezvousCandidate = string.IsNullOrEmpty(parsed.RendezvousServer)
@@ -238,7 +267,25 @@ public sealed partial class SettingsStore
     {
         lock (_sync)
         {
-            return TrySaveAtomicLocked(config);
+            return TrySaveAtomicLocked(config, _windowBounds);
+        }
+    }
+
+    /// <summary>
+    /// Atomically persists validated restored <paramref name="bounds"/> into
+    /// local <c>settings.json</c> without altering network settings. Rejects
+    /// minimized sentinel coordinates or out-of-range dimensions.
+    /// </summary>
+    public bool TrySaveWindowBounds(WindowBounds bounds)
+    {
+        if (!WindowBoundsPlanner.IsValidSavedBounds(bounds))
+        {
+            return false;
+        }
+
+        lock (_sync)
+        {
+            return TrySaveAtomicLocked(_current, bounds);
         }
     }
 
@@ -273,7 +320,7 @@ public sealed partial class SettingsStore
         lock (_sync)
         {
             BridgeNetworkConfigDto updated = _current with { RendezvousServer = trimmed };
-            if (!TrySaveAtomicLocked(updated))
+            if (!TrySaveAtomicLocked(updated, _windowBounds))
             {
                 errorL10nKey = "errorStorage";
                 return false;
@@ -288,7 +335,7 @@ public sealed partial class SettingsStore
         lock (_sync)
         {
             BridgeNetworkConfigDto updated = _current with { RendezvousServer = DefaultRendezvousServer };
-            return TrySaveAtomicLocked(updated);
+            return TrySaveAtomicLocked(updated, _windowBounds);
         }
     }
 
@@ -297,7 +344,7 @@ public sealed partial class SettingsStore
         lock (_sync)
         {
             BridgeNetworkConfigDto updated = _current with { PrivacyRelayOnly = enabled };
-            return TrySaveAtomicLocked(updated);
+            return TrySaveAtomicLocked(updated, _windowBounds);
         }
     }
 
@@ -306,11 +353,11 @@ public sealed partial class SettingsStore
         lock (_sync)
         {
             BridgeNetworkConfigDto updated = _current with { StrongerThreeWordCode = enabled };
-            return TrySaveAtomicLocked(updated);
+            return TrySaveAtomicLocked(updated, _windowBounds);
         }
     }
 
-    private bool TrySaveAtomicLocked(BridgeNetworkConfigDto config)
+    private bool TrySaveAtomicLocked(BridgeNetworkConfigDto config, WindowBounds? windowBounds)
     {
         string tempPath = Path.Combine(_directoryPath, $"settings.{Guid.NewGuid():N}.tmp");
         try
@@ -327,9 +374,20 @@ public sealed partial class SettingsStore
                 return false;
             }
 
+            AppSettingsFileDto fileDto = new(
+                RendezvousServer: config.RendezvousServer,
+                RelayServer: config.RelayServer,
+                StunServer: config.StunServer,
+                PrivacyRelayOnly: config.PrivacyRelayOnly,
+                StrongerThreeWordCode: config.StrongerThreeWordCode,
+                WindowX: windowBounds?.X,
+                WindowY: windowBounds?.Y,
+                WindowWidth: windowBounds?.Width,
+                WindowHeight: windowBounds?.Height);
+
             string json = JsonSerializer.Serialize(
-                config,
-                TotalDropJsonContext.Default.BridgeNetworkConfigDto);
+                fileDto,
+                TotalDropJsonContext.Default.AppSettingsFileDto);
 
             using (FileStream fs = new(
                        tempPath,
@@ -353,6 +411,7 @@ public sealed partial class SettingsStore
 
             File.Move(tempPath, SettingsPath, overwrite: true);
             _current = config;
+            _windowBounds = windowBounds;
             return true;
         }
         catch (IOException)

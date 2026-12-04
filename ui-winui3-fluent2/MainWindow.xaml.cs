@@ -4,10 +4,12 @@
 using System.ComponentModel;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TotalDrop.WinUI.Interop;
 using TotalDrop.WinUI.Services;
@@ -15,8 +17,11 @@ using TotalDrop.WinUI.ViewModels;
 using TotalDrop.WinUI.Views;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Storage;
+using Windows.System;
 using Windows.System.UserProfile;
 using Windows.UI;
+using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using WinRT.Interop;
 
@@ -43,8 +48,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     private readonly object _routerLock = new();
     private readonly SemaphoreSlim _routerStreamGate = new(1, 1);
     private readonly WakeLockService _wakeLockService = new();
+    private readonly WindowsTaskbar _taskbar = new();
     private readonly NotificationService _notificationService;
     private AppWindow? _appWindow;
+    private nint _hwnd;
     private ContentDialog? _activeCloseDialog;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _sessionPollTimer;
     private ulong _routerId;
@@ -136,6 +143,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         ReceiveVm.BrandMarkStateChanged = UpdateReceiveBrandMarkState;
         SendVm.TransferLifecycleChanged = OnTransferLifecycleChanged;
         ReceiveVm.TransferLifecycleChanged = OnTransferLifecycleChanged;
+        SendVm.TransferProgressUpdated = RefreshTaskbarProgress;
+        ReceiveVm.TransferProgressUpdated = RefreshTaskbarProgress;
         SendVm.BackgroundNotificationReady = OnBackgroundNotificationReady;
         ReceiveVm.BackgroundNotificationReady = OnBackgroundNotificationReady;
         SendVm.SessionPollingRequested = EnsureSessionPollingStarted;
@@ -169,6 +178,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         SetTitleBar(AppTitleBar);
 
         nint hwnd = WindowNative.GetWindowHandle(this);
+        _hwnd = hwnd;
         Microsoft.UI.WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
         AppWindow appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
@@ -191,15 +201,48 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             }
         }
 
-        appWindow.Resize(new SizeInt32(
-            (int)Math.Round(720 * dpiScale),
-            (int)Math.Round(640 * dpiScale)));
+        ApplyInitialWindowBounds(appWindow, windowId, dpiScale);
 
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
             appWindow.TitleBar.ExtendsContentIntoTitleBar = true;
             appWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         }
+    }
+
+    private void ApplyInitialWindowBounds(AppWindow appWindow, Microsoft.UI.WindowId windowId, double dpiScale)
+    {
+        WindowBounds? saved = _settingsStore.CurrentWindowBounds;
+        try
+        {
+            DisplayArea? displayArea = saved is WindowBounds sb
+                ? DisplayArea.GetFromRect(new RectInt32(sb.X, sb.Y, sb.Width, sb.Height), DisplayAreaFallback.Primary)
+                : DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+
+            if (displayArea is not null)
+            {
+                RectInt32 wa = displayArea.WorkArea;
+                WindowRect workArea = new(wa.X, wa.Y, wa.Width, wa.Height);
+                WindowBounds clamped = WindowBoundsPlanner.ClampToWorkArea(saved, workArea, dpiScale);
+                if (saved.HasValue)
+                {
+                    appWindow.MoveAndResize(new RectInt32(clamped.X, clamped.Y, clamped.Width, clamped.Height));
+                }
+                else
+                {
+                    appWindow.Resize(new SizeInt32(clamped.Width, clamped.Height));
+                }
+
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            // Fall back to default DPI-scaled size if DisplayArea enumeration is unavailable.
+        }
+
+        (int width, int height) = WindowBoundsPlanner.ComputeDefaultSize(dpiScale);
+        appWindow.Resize(new SizeInt32(width, height));
     }
 
     private void InitializeSessionAndRouter()
@@ -304,6 +347,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SendTabTitle)));
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ReceiveTabTitle)));
+                _ = WindowsJumpListService.TryUpdateAsync(bundle);
             }
         }
         catch (DllNotFoundException)
@@ -591,6 +635,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         ReceiveVm.ActiveSessionId = 0;
 
         UpdateBrandMarkState(isRunning: false, isDone: false);
+        _taskbar.ApplyProgress(_hwnd, TaskbarProgressSnapshot.None);
     }
 
     public void DisposeSystemIntegrations()
@@ -638,6 +683,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         DismissActiveCloseDialog();
+        _taskbar.ApplyProgress(_hwnd, TaskbarProgressSnapshot.None);
+        _taskbar.Dispose();
         _wakeLockService.Dispose();
         WindowsShareSheet.Detach();
         DestroyRouterHandle();
@@ -706,11 +753,29 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_closingConfirmed || !HasActiveTransfer)
         {
+            TryPersistWindowBounds(sender);
             return;
         }
 
         args.Cancel = true;
         _ = ShowCloseConfirmationDialogAsync();
+    }
+
+    private void TryPersistWindowBounds(AppWindow appWindow)
+    {
+        try
+        {
+            if (appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+            {
+                PointInt32 pos = appWindow.Position;
+                SizeInt32 size = appWindow.Size;
+                _ = _settingsStore.TrySaveWindowBounds(new WindowBounds(pos.X, pos.Y, size.Width, size.Height));
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore non-fatal window bounds query/storage errors during shutdown.
+        }
     }
 
     private async Task ShowCloseConfirmationDialogAsync()
@@ -799,6 +864,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             Strings.KeepAwakeReason);
 
         SyncRouterActivityState();
+        RefreshTaskbarProgress();
 
         // Linux Main.qml:201 parity: auto-dismiss close dialog if transfer reached terminal state.
         if (!HasActiveTransfer && _activeCloseDialog is not null)
@@ -807,9 +873,32 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private void RefreshTaskbarProgress()
+    {
+        if (_isClosed || _hwnd == 0)
+        {
+            return;
+        }
+
+        TaskbarProgressSnapshot snapshot = TaskbarProgressPlanner.Compute(
+            SendVm.ToLifecycleStage(),
+            SendVm.DoneBytes,
+            SendVm.TotalBytes,
+            ReceiveVm.ToLifecycleStage(),
+            ReceiveVm.DoneBytes,
+            ReceiveVm.TotalBytes,
+            _isWindowActive);
+        _taskbar.ApplyProgress(_hwnd, snapshot);
+    }
+
     private void OnBackgroundNotificationReady(NotificationEventInput input)
     {
-        _notificationService.Notify(input with { WindowActive = _isWindowActive }, Strings);
+        NotificationEventInput resolved = input with { WindowActive = _isWindowActive };
+        _notificationService.Notify(resolved, Strings);
+        if (!_isClosed && _hwnd != 0 && TaskbarProgressPlanner.ShouldFlashAttention(resolved))
+        {
+            _taskbar.FlashAttention(_hwnd);
+        }
     }
 
     private WindowsActivityStateDto ComputeWindowActivityState()
@@ -900,9 +989,15 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        if (_isWindowActive)
+        {
+            _taskbar.ClearAttentionFlash(_hwnd);
+        }
+
         SyncRouterAnimationsEnabled();
         RefreshBrandMarkVisual();
         NotifyActivePageKoseAnimation();
+        RefreshTaskbarProgress();
     }
 
     private void OnRootActualThemeChanged(FrameworkElement sender, object args)
@@ -1522,11 +1617,231 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private void OnShellDragOver(object sender, DragEventArgs e)
+    {
+        if (e.Handled || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        if (IsWindowBusy())
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            return;
+        }
+
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        if (e.DragUIOverride is not null && !string.IsNullOrEmpty(Strings.ExplorerSendWith))
+        {
+            e.DragUIOverride.Caption = Strings.ExplorerSendWith;
+            e.DragUIOverride.IsCaptionVisible = true;
+        }
+    }
+
+    private async void OnShellDrop(object sender, DragEventArgs e)
+    {
+        if (e.Handled || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        e.Handled = true;
+        if (IsWindowBusy())
+        {
+            BusyNoticeMessage = Strings.ShareBusy;
+            IsBusyNoticeOpen = true;
+            return;
+        }
+
+        IReadOnlyList<IStorageItem> items;
+        try
+        {
+            items = await e.DataView.GetStorageItemsAsync();
+        }
+        catch (Exception)
+        {
+            // Ignore transient WinRT drag-and-drop shell failures.
+            return;
+        }
+
+        List<string> rawPaths = new(items.Count);
+        foreach (IStorageItem item in items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Path))
+            {
+                rawPaths.Add(item.Path);
+            }
+        }
+
+        if (rawPaths.Count == 0)
+        {
+            return;
+        }
+
+        IsBusyNoticeOpen = false;
+        PrepareSendForIncomingActivation();
+        if (SendVm.TryAddRawPaths(rawPaths))
+        {
+            NavigateToSend();
+            TriggerSendPageDirectoryMeasurement();
+        }
+    }
+
+    private void OnRootShellPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_isClosed)
+        {
+            return;
+        }
+
+        // Guard against AltGr (Ctrl+Alt on international keyboards) and Win-key chords.
+        bool ctrlDown = IsKeyDown(VirtualKey.Control);
+        bool altDown = IsKeyDown(VirtualKey.Menu);
+        bool winDown = IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows);
+        if (!ctrlDown || altDown || winDown)
+        {
+            return;
+        }
+
+        bool shiftDown = IsKeyDown(VirtualKey.Shift);
+        const VirtualKey OemComma = (VirtualKey)188;
+
+        switch (e.Key)
+        {
+            case VirtualKey.Number1 when !shiftDown:
+                NavigateToSend();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Number2 when !shiftDown:
+                NavigateToReceive();
+                e.Handled = true;
+                break;
+
+            case OemComma when !shiftDown:
+                NavigateToSettings();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.O when !IsWindowBusy():
+                PrepareSendForIncomingActivation();
+                SendVm.Mode = SendInputMode.Files;
+                NavigateToSend();
+                if (ContentFrame.Content is SendPage sendPage)
+                {
+                    if (shiftDown)
+                    {
+                        sendPage.TriggerAddFolderPicker();
+                    }
+                    else
+                    {
+                        sendPage.TriggerAddFilesPicker();
+                    }
+                }
+
+                e.Handled = true;
+                break;
+
+            case VirtualKey.V when !shiftDown && !IsTextEditingElementFocused() && !IsWindowBusy():
+                if (TryClipboardHasStorageItems())
+                {
+                    e.Handled = true;
+                    _ = PasteExplorerStorageItemsAsync();
+                }
+
+                break;
+        }
+    }
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+
+    private bool IsTextEditingElementFocused()
+    {
+        object? focused = RootShellGrid.XamlRoot is not null
+            ? FocusManager.GetFocusedElement(RootShellGrid.XamlRoot)
+            : null;
+        return focused is TextBox or PasswordBox or RichEditBox or AutoSuggestBox;
+    }
+
+    private static bool TryClipboardHasStorageItems()
+    {
+        try
+        {
+            return Clipboard.GetContent().Contains(StandardDataFormats.StorageItems);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private async Task PasteExplorerStorageItemsAsync()
+    {
+        if (IsWindowBusy())
+        {
+            return;
+        }
+
+        try
+        {
+            DataPackageView content = Clipboard.GetContent();
+            if (await TryPasteStorageItemsFromContentAsync(content))
+            {
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN) or WinRT clipboard failures.
+        }
+    }
+
+    private async Task<bool> TryPasteStorageItemsFromContentAsync(DataPackageView content)
+    {
+        if (!content.Contains(StandardDataFormats.StorageItems))
+        {
+            return false;
+        }
+
+        IReadOnlyList<IStorageItem> items = await content.GetStorageItemsAsync();
+        List<string> rawPaths = new(items.Count);
+        foreach (IStorageItem item in items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Path))
+            {
+                rawPaths.Add(item.Path);
+            }
+        }
+
+        if (rawPaths.Count == 0)
+        {
+            return false;
+        }
+
+        IsBusyNoticeOpen = false;
+        PrepareSendForIncomingActivation();
+        if (SendVm.TryAddRawPaths(rawPaths))
+        {
+            NavigateToSend();
+            TriggerSendPageDirectoryMeasurement();
+            return true;
+        }
+
+        return false;
+    }
+
     private async Task PasteClipboardForShortcutAsync()
     {
         try
         {
             DataPackageView content = Clipboard.GetContent();
+            bool hasUnsentText = SendVm.Mode == SendInputMode.Text && !string.IsNullOrEmpty(SendVm.OutgoingText);
+            if (!hasUnsentText && await TryPasteStorageItemsFromContentAsync(content))
+            {
+                return;
+            }
+
             if (content.Contains(StandardDataFormats.Text))
             {
                 string pasted = await content.GetTextAsync();
@@ -1541,7 +1856,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
         catch (Exception)
         {
-            // Ignore transient Win32/WinRT clipboard lock or access failures.
+            // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN) or WinRT clipboard failures.
         }
 
         if (IsWindowBusy() || SendVm.Phase != SendPhase.Idle)

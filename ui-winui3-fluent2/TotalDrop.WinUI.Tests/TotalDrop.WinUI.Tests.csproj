@@ -20,6 +20,10 @@
     <Compile Include="..\Services\WakeLockService.cs" Link="App\Services\WakeLockService.cs" />
     <Compile Include="..\Services\ShareTargetRouter.cs" Link="App\Services\ShareTargetRouter.cs" />
     <Compile Include="..\Services\WindowActivationCoordinator.cs" Link="App\Services\WindowActivationCoordinator.cs" />
+    <Compile Include="..\Services\TaskbarProgressPlanner.cs" Link="App\Services\TaskbarProgressPlanner.cs" />
+    <Compile Include="..\Services\JumpListPlanner.cs" Link="App\Services\JumpListPlanner.cs" />
+    <Compile Include="..\Services\ShellRevealPlanner.cs" Link="App\Services\ShellRevealPlanner.cs" />
+    <Compile Include="..\Services\WindowBoundsPlanner.cs" Link="App\Services\WindowBoundsPlanner.cs" />
   </ItemGroup>
 
   <ItemGroup>

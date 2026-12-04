@@ -1921,6 +1921,7 @@ def verify_manifest_extensions(manifest_root: ET.Element) -> None:
     """Validate Explorer COM, FileExplorerContextMenus, Toast Activation, runFullTrust, and scoped FirewallRules."""
     appx_ns = APPX_NS
     uap_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10}"
+    uap5_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10/5}"
     com_ns = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
     desktop_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
     desktop2_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/2}"
@@ -2058,6 +2059,7 @@ def verify_manifest_extensions(manifest_root: ET.Element) -> None:
 
     allowed_app_ext_tags = {
         f"{uap_ns}Extension",
+        f"{uap5_ns}Extension",
         f"{com_ns}Extension",
         f"{desktop4_ns}Extension",
         f"{desktop_ns}Extension",
@@ -2295,6 +2297,52 @@ def verify_manifest_extensions(manifest_root: ET.Element) -> None:
     if len(doc_d_all) != 2:
         raise ValueError(
             f"AppxManifest.xml contains unexpected desktop:* elements (expected 2 total, found {len(doc_d_all)})"
+        )
+
+    # 4b. uap5:Extension (windows.appExecutionAlias): exact 1 AppExecutionAlias -> totaldrop.exe.
+    doc_uap5_exts = manifest_root.findall(f".//{uap5_ns}Extension")
+    app_uap5_exts = app_ext.findall(f"{uap5_ns}Extension")
+    if len(doc_uap5_exts) != 1 or len(app_uap5_exts) != 1:
+        raise ValueError(
+            "AppxManifest.xml must declare exactly 1 <uap5:Extension> directly under "
+            f"Applications/Application/Extensions (doc={len(doc_uap5_exts)}, app={len(app_uap5_exts)})"
+        )
+    uap5_ext = app_uap5_exts[0]
+    if uap5_ext.attrib.get("Category") != "windows.appExecutionAlias":
+        raise ValueError(
+            "<uap5:Extension> Category must be 'windows.appExecutionAlias', "
+            f"got {uap5_ext.attrib.get('Category')!r}"
+        )
+    if uap5_ext.attrib.get("Executable") != "totaldrop-winui.exe":
+        raise ValueError(
+            f"<uap5:Extension> Executable mismatch: {uap5_ext.attrib.get('Executable')!r}"
+        )
+    if uap5_ext.attrib.get("EntryPoint") != "Windows.FullTrustApplication":
+        raise ValueError(
+            f"<uap5:Extension> EntryPoint mismatch: {uap5_ext.attrib.get('EntryPoint')!r}"
+        )
+    doc_aliases = manifest_root.findall(f".//{uap5_ns}AppExecutionAlias")
+    child_aliases = uap5_ext.findall(f"{uap5_ns}AppExecutionAlias")
+    if len(doc_aliases) != 1 or len(child_aliases) != 1 or len(list(uap5_ext)) != 1:
+        raise ValueError(
+            "AppxManifest.xml <uap5:Extension> must contain exactly 1 <uap5:AppExecutionAlias> as its sole child "
+            f"(doc={len(doc_aliases)}, direct={len(child_aliases)}, children={len(list(uap5_ext))})"
+        )
+    alias_container = child_aliases[0]
+    exec_aliases = alias_container.findall(f"{uap5_ns}ExecutionAlias")
+    if len(list(alias_container)) != 1 or len(exec_aliases) != 1:
+        raise ValueError(
+            "AppxManifest.xml <uap5:AppExecutionAlias> must contain exactly 1 <uap5:ExecutionAlias> "
+            f"(children={len(list(alias_container))}, aliases={len(exec_aliases)})"
+        )
+    if exec_aliases[0].attrib.get("Alias") != "totaldrop.exe":
+        raise ValueError(
+            f"<uap5:ExecutionAlias> Alias mismatch: {exec_aliases[0].attrib.get('Alias')!r}"
+        )
+    doc_uap5_all = [el for el in manifest_root.iter() if el.tag.startswith(uap5_ns)]
+    if len(doc_uap5_all) != 3:
+        raise ValueError(
+            f"AppxManifest.xml contains unexpected uap5:* elements (expected 3 total, found {len(doc_uap5_all)})"
         )
 
     # 5. Package-level desktop2:Extension (windows.firewallRules): exact 1 FirewallRules + 1 scoped Rule.

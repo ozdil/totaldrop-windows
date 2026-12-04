@@ -266,7 +266,11 @@ public sealed record AppSettingsFileDto(
     string? RelayServer,
     string? StunServer,
     bool? PrivacyRelayOnly,
-    bool? StrongerThreeWordCode);
+    bool? StrongerThreeWordCode,
+    int? WindowX = null,
+    int? WindowY = null,
+    int? WindowWidth = null,
+    int? WindowHeight = null);
 
 /// <summary>
 /// Flat Native AOT DTO matching every NDJSON line emitted by

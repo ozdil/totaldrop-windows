@@ -177,6 +177,26 @@
                                     Background="{ThemeResource TotalDropCardBackgroundBrush}"
                                     BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
                                     BorderThickness="1">
+                                    <Border.ContextFlyout>
+                                        <MenuFlyout>
+                                            <MenuFlyoutItem
+                                                Text="{x:Bind OpenFolderLabel, Mode=OneWay}"
+                                                Tag="{x:Bind}"
+                                                Click="OnRevealItemInFolderClick">
+                                                <MenuFlyoutItem.Icon>
+                                                    <SymbolIcon Symbol="Folder" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                            <MenuFlyoutItem
+                                                Text="{x:Bind RemoveLabel, Mode=OneWay}"
+                                                Tag="{x:Bind}"
+                                                Click="OnRemoveItemClick">
+                                                <MenuFlyoutItem.Icon>
+                                                    <SymbolIcon Symbol="Delete" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                        </MenuFlyout>
+                                    </Border.ContextFlyout>
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />

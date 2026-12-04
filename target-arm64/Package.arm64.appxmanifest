@@ -4,13 +4,14 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-  IgnorableNamespaces="uap rescap desktop desktop2 desktop4 desktop5 com">
+  IgnorableNamespaces="uap uap5 rescap desktop desktop2 desktop4 desktop5 com">
 
   <!-- Native ARM64 MSIX slice for Windows 11 on ARM / Snapdragon X Copilot+ PCs (ADR 0016, #86).
        Identity Name and Publisher are replaced by Partner Center reservation at Store submission. -->
@@ -85,7 +86,7 @@
 
       <uap:VisualElements
         DisplayName="TotalDrop"
-        Description="Send files straight to another device, end-to-end encrypted"
+        Description="ms-resource:Resources/desktopComment"
         BackgroundColor="#6D4AE0"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
@@ -106,7 +107,7 @@
 
         <!-- 2. Windows Share Sheet Target -->
         <uap:Extension Category="windows.shareTarget">
-          <uap:ShareTarget Description="Send encrypted files or text with TotalDrop">
+          <uap:ShareTarget Description="ms-resource:Resources/desktopSendWith">
             <uap:SupportedFileTypes>
               <uap:SupportsAnyFileType />
             </uap:SupportedFileTypes>
@@ -157,6 +158,16 @@
           <desktop:ToastNotificationActivation
             ToastActivatorCLSID="7df2cced-0448-4849-a140-41cd106eaa9b" />
         </desktop:Extension>
+
+        <!-- 6. Windows Terminal / PowerShell / Win+R Execution Alias ("totaldrop") -->
+        <uap5:Extension
+          Category="windows.appExecutionAlias"
+          Executable="totaldrop-winui.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="totaldrop.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
       </Extensions>
     </Application>
   </Applications>

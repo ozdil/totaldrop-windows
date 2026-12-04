@@ -493,6 +493,11 @@ public sealed partial class ReceivePage : Page
             return;
         }
 
+        if (WindowsShellReveal.TryRevealItemsInFolder(ViewModel.SavedToFolder, ViewModel.PlacedItems))
+        {
+            return;
+        }
+
         try
         {
             _ = await Launcher.LaunchFolderPathAsync(ViewModel.SavedToFolder);
