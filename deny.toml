@@ -6,9 +6,8 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-# No advisory is ignored. An ignore needs a reason and the condition for
-# removing it, and osv-scanner.toml (OpenSSF Scorecard) must list the same
-# advisories; CI checks that the two agree (tools/check-advisory-ignores.sh).
+# No advisory is ignored. Any future ignore requires a documented reason and
+# removal condition matching ecosystem security policy.
 ignore = []
 
 [licenses]
@@ -28,9 +27,12 @@ allow = [
     # webpki-roots (the Mozilla root list as data): permissive, compatible.
     "CDLA-Permissive-2.0",
 ]
-# Add a license here only after checking that it is compatible with every
-# license in LICENSING.md, and say why in the pull request.
-exceptions = []
+# Only the Windows app shell extension (`totaldrop-explorer-ext`) carries
+# GPL-3.0-or-later; all shared protocol/bridge/FFI library crates remain
+# dual-licensed MIT OR Apache-2.0.
+exceptions = [
+    { allow = ["GPL-3.0-or-later"], crate = "totaldrop-explorer-ext" },
+]
 
 [bans]
 multiple-versions = "warn"

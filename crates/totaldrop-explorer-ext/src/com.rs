@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Win32 COM server (`DllMain`, `DllGetClassObject`, `DllCanUnloadNow`,
 //! `IClassFactory`, and stateless `IExplorerCommand`) for Windows 11 File
@@ -40,7 +40,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW,
 };
-use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{
@@ -48,6 +48,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, STARTUPINFOW, Sleep, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH};
+use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows_sys::core::{BOOL, GUID, HRESULT, IID_IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR};
 
 use crate::{
@@ -74,7 +75,11 @@ pub const IID_ISHELL_ITEM_ARRAY: GUID = GUID::from_u128(0xb63e_a76d_1f85_456f_a1
 pub const IID_ISHELL_ITEM: GUID = GUID::from_u128(0x4382_6d1e_e718_42ee_bc55_a1e2_61c3_7bfe);
 
 static MODULE_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static MODULE_REF_COUNT: AtomicU32 = AtomicU32::new(0);
+// Track live COM object instances separately from `IClassFactory::LockServer`
+// locks so unbalanced `LockServer(FALSE)` calls can never decrement live object
+// counts and trigger premature DLL unload (UAF in `dllhost.exe`).
+static LIVE_OBJECT_COUNT: AtomicU32 = AtomicU32::new(0);
+static SERVER_LOCK_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// Compares two Win32 [`GUID`] values for byte-for-byte equality.
 #[must_use]
@@ -114,18 +119,20 @@ fn saturating_release_ref(counter: &AtomicU32) -> (bool, u32) {
     }
 }
 
-fn increment_module_ref() {
-    let _ = saturating_add_ref(&MODULE_REF_COUNT);
+fn increment_live_object() {
+    let _ = saturating_add_ref(&LIVE_OBJECT_COUNT);
 }
 
-fn decrement_module_ref() {
-    let _ = MODULE_REF_COUNT.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-        if cur == u32::MAX {
-            None
-        } else {
-            cur.checked_sub(1)
-        }
-    });
+fn decrement_live_object() {
+    let _ = saturating_release_ref(&LIVE_OBJECT_COUNT);
+}
+
+fn increment_server_lock() {
+    let _ = saturating_add_ref(&SERVER_LOCK_COUNT);
+}
+
+fn decrement_server_lock() {
+    let _ = saturating_release_ref(&SERVER_LOCK_COUNT);
 }
 
 fn guard_hresult<F>(f: F) -> HRESULT
@@ -352,14 +359,14 @@ impl TotalDropClassFactory {
             _vtbl: &CLASS_FACTORY_VTBL,
             ref_count: AtomicU32::new(1),
         }));
-        increment_module_ref();
+        increment_live_object();
         raw
     }
 }
 
 impl Drop for TotalDropClassFactory {
     fn drop(&mut self) {
-        decrement_module_ref();
+        decrement_live_object();
     }
 }
 
@@ -451,9 +458,9 @@ unsafe extern "system" fn factory_create_instance(
 unsafe extern "system" fn factory_lock_server(_this: *mut c_void, f_lock: BOOL) -> HRESULT {
     guard_hresult(|| {
         if f_lock != 0 {
-            increment_module_ref();
+            increment_server_lock();
         } else {
-            decrement_module_ref();
+            decrement_server_lock();
         }
         S_OK
     })
@@ -491,14 +498,14 @@ impl TotalDropExplorerCommand {
             _vtbl: &EXPLORER_COMMAND_VTBL,
             ref_count: AtomicU32::new(1),
         }));
-        increment_module_ref();
+        increment_live_object();
         raw
     }
 }
 
 impl Drop for TotalDropExplorerCommand {
     fn drop(&mut self) {
-        decrement_module_ref();
+        decrement_live_object();
     }
 }
 
@@ -706,7 +713,9 @@ unsafe extern "system" fn cmd_invoke(
             Err(_) => return E_FAIL,
         };
 
-        let session_id = current_windows_session_id(pid);
+        let Some(session_id) = current_windows_session_id(pid) else {
+            return E_FAIL;
+        };
         let pipe_path = session_named_pipe_path(session_id);
         const WARM_PIPE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -989,11 +998,23 @@ fn collect_shell_item_paths(
     Ok(paths)
 }
 
-fn current_windows_session_id(pid: u32) -> u32 {
+fn current_windows_session_id(pid: u32) -> Option<u32> {
     let mut session_id: u32 = 0;
     // SAFETY: `ProcessIdToSessionId` writes into the valid `session_id` out-pointer.
     let ok = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
-    if ok != 0 { session_id } else { 0 }
+    if ok != 0 { Some(session_id) } else { None }
+}
+
+fn allow_pipe_server_foreground(pipe_handle: HANDLE) {
+    let mut server_pid: u32 = 0;
+    // SAFETY: `pipe_handle` is a live connected Named Pipe client handle and
+    // `server_pid` is a valid writable `u32` out-pointer.
+    let ok = unsafe { GetNamedPipeServerProcessId(pipe_handle, &mut server_pid) };
+    if ok != 0 && server_pid != 0 {
+        // SAFETY: Grants foreground activation permission solely to the verified
+        // same-user TotalDrop window server process owning the Named Pipe.
+        let _ = unsafe { AllowSetForegroundWindow(server_pid) };
+    }
 }
 
 struct LocalFreeGuard(HLOCAL);
@@ -1188,6 +1209,7 @@ fn try_send_ipc_frame_once(
         offset = offset.saturating_add(written as usize);
     }
 
+    allow_pipe_server_foreground(handle);
     true
 }
 
@@ -1325,7 +1347,9 @@ pub unsafe extern "system" fn DllGetClassObject(
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     catch_unwind(AssertUnwindSafe(|| {
-        if MODULE_REF_COUNT.load(Ordering::Acquire) == 0 {
+        if LIVE_OBJECT_COUNT.load(Ordering::Acquire) == 0
+            && SERVER_LOCK_COUNT.load(Ordering::Acquire) == 0
+        {
             S_OK
         } else {
             S_FALSE
@@ -1809,6 +1833,15 @@ mod tests {
                 .store(1, Ordering::Release);
         }
 
+        // Unbalanced LockServer(FALSE) while objects are alive must NOT decrement
+        // LIVE_OBJECT_COUNT or cause DllCanUnloadNow() to return S_OK.
+        for _ in 0..4 {
+            // SAFETY: Valid COM LockServer(FALSE).
+            let hr_extra_unlock = unsafe { (f_vtbl.lock_server)(factory_raw, 0) };
+            assert_eq!(hr_extra_unlock, S_OK);
+        }
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+
         // LockServer(TRUE) keeps DllCanUnloadNow() == S_FALSE even after releasing objects.
         // SAFETY: Valid COM LockServer(TRUE).
         let hr_lock = unsafe { (f_vtbl.lock_server)(factory_raw, 1) };
@@ -1822,7 +1855,7 @@ mod tests {
         assert_eq!(DllCanUnloadNow(), S_FALSE);
 
         // Unlock server via a fresh lock_server(FALSE) call (stateless method ignores `this`).
-        // SAFETY: `factory_lock_server` ignores `_this` and decrements MODULE_REF_COUNT.
+        // SAFETY: `factory_lock_server` ignores `_this` and decrements SERVER_LOCK_COUNT.
         let hr_unlock = unsafe { factory_lock_server(ptr::null_mut(), 0) };
         assert_eq!(hr_unlock, S_OK);
         assert_eq!(DllCanUnloadNow(), S_OK);

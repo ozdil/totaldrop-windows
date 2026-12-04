@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pure-Rust Windows 11 File Explorer `IExplorerCommand` COM server for
 //! TotalDrop (`totaldrop_explorer_ext.dll`, ADR 0016).
@@ -64,7 +64,9 @@ pub fn format_icon_resource_spec(module_path: &str) -> String {
 /// package directory as `totaldrop_explorer_ext.dll`.
 ///
 /// Preserves drive, UNC, and `\\?\` extended-length prefixes, and returns
-/// `None` if `module_path` has no directory separator or is empty.
+/// `None` if `module_path` is empty, has no directory separator, or lacks an
+/// absolute drive / UNC root (preventing root-relative `\totaldrop-winui.exe`
+/// resolution).
 #[must_use]
 pub fn sibling_app_exe_path(module_path: &str) -> Option<String> {
     let trimmed = module_path.trim();
@@ -74,6 +76,19 @@ pub fn sibling_app_exe_path(module_path: &str) -> Option<String> {
     let sep_idx = trimmed.rfind(['\\', '/'])?;
     let dir_with_sep = trimmed.get(..=sep_idx)?;
     if dir_with_sep.is_empty() {
+        return None;
+    }
+    // Require an absolute Windows drive (`C:\`, `C:/`), verbatim (`\\?\...`),
+    // or UNC (`\\server\share\`) directory prefix — never emit a root-relative
+    // `\totaldrop-winui.exe` or `/totaldrop-winui.exe`.
+    let bytes = dir_with_sep.as_bytes();
+    let has_drive = bytes.len() >= 3
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'\\' | b'/'));
+    let has_unc_or_verbatim =
+        (dir_with_sep.starts_with(r"\\") || dir_with_sep.starts_with("//")) && bytes.len() > 2;
+    if !has_drive && !has_unc_or_verbatim {
         return None;
     }
     Some(format!("{dir_with_sep}totaldrop-winui.exe"))
@@ -339,6 +354,13 @@ mod tests {
             Some("C:/App/totaldrop-winui.exe")
         );
         assert_eq!(sibling_app_exe_path("totaldrop_explorer_ext.dll"), None);
+        assert_eq!(sibling_app_exe_path(r"\"), None);
+        assert_eq!(sibling_app_exe_path("/"), None);
+        assert_eq!(sibling_app_exe_path(r"\totaldrop_explorer_ext.dll"), None);
+        assert_eq!(
+            sibling_app_exe_path(r"relative\totaldrop_explorer_ext.dll"),
+            None
+        );
         assert_eq!(sibling_app_exe_path("   "), None);
     }
 

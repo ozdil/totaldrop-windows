@@ -313,13 +313,85 @@ fn sanitize_ui_metadata(raw: &str) -> String {
         .to_owned()
 }
 
+/// Maximum number of language tags parsed from a single `lang_tags` JSON/CSV
+/// string.
+const MAX_LANG_TAGS: usize = 64;
+
+/// Streaming bounded deserializer for JSON string arrays so over-limit inputs
+/// fail immediately during parsing before allocating unbounded `Vec<String>`.
+fn parse_bounded_string_array(
+    raw_json: &str,
+    max_items: usize,
+) -> Result<Vec<String>, BoundedArrayError> {
+    use serde::de::{self, Deserializer, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct BoundedStringVecVisitor {
+        max_items: usize,
+    }
+
+    impl<'de> Visitor<'de> for BoundedStringVecVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                formatter,
+                "a JSON array of at most {} strings",
+                self.max_items
+            )
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut items =
+                Vec::with_capacity(seq.size_hint().unwrap_or(0).min(self.max_items).min(256));
+            while let Some(item) = seq.next_element::<String>()? {
+                if items.len() >= self.max_items {
+                    return Err(de::Error::custom(format!(
+                        "__TD_TOO_MANY_ITEMS__:{}",
+                        self.max_items
+                    )));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw_json);
+    let result = de.deserialize_seq(BoundedStringVecVisitor { max_items });
+    match result {
+        Ok(items) => {
+            if let Err(err) = de.end() {
+                return Err(BoundedArrayError::InvalidJson(err.to_string()));
+            }
+            Ok(items)
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("__TD_TOO_MANY_ITEMS__:") {
+                Err(BoundedArrayError::TooManyItems { max_items })
+            } else {
+                Err(BoundedArrayError::InvalidJson(msg))
+            }
+        }
+    }
+}
+
+enum BoundedArrayError {
+    TooManyItems { max_items: usize },
+    InvalidJson(String),
+}
+
 fn parse_lang_tags(raw: &str) -> Vec<String> {
     let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     if trimmed.starts_with('[')
-        && let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed)
+        && let Ok(parsed) = parse_bounded_string_array(trimmed, MAX_LANG_TAGS)
     {
         return parsed
             .into_iter()
@@ -329,6 +401,7 @@ fn parse_lang_tags(raw: &str) -> Vec<String> {
     }
     trimmed
         .split([',', ';'])
+        .take(MAX_LANG_TAGS)
         .map(sanitize_ui_metadata)
         .filter(|tag| !tag.is_empty())
         .collect()
@@ -1033,16 +1106,27 @@ pub unsafe extern "C" fn totaldrop_win_validate_paths_json(
                 ),
             );
         }
-        let raw_paths: Vec<String> = match serde_json::from_str(json_str) {
+        let raw_paths = match parse_bounded_string_array(
+            json_str,
+            totaldrop_windows_bridge::activation::MAX_SELECTION_ITEMS,
+        ) {
             Ok(paths) => paths,
-            Err(err) => {
+            Err(BoundedArrayError::TooManyItems { max_items }) => {
+                return error_json(
+                    "too_many_items",
+                    Some("errorStorage"),
+                    None,
+                    format!("selection exceeds maximum of {max_items} items"),
+                );
+            }
+            Err(BoundedArrayError::InvalidJson(msg)) => {
                 return error_json(
                     "invalid_json",
                     Some("errorStorage"),
                     None,
                     format!(
                         "invalid paths_json array: {}",
-                        bounded_sanitized_error_detail(&err.to_string(), MAX_ERROR_DETAIL_CHARS)
+                        bounded_sanitized_error_detail(&msg, MAX_ERROR_DETAIL_CHARS)
                     ),
                 );
             }
@@ -1102,7 +1186,10 @@ pub unsafe extern "C" fn totaldrop_win_send_files_start(
         let Ok(ffi_cfg) = serde_json::from_str::<FfiNetworkConfig>(cfg_str) else {
             return 0;
         };
-        let Ok(raw_paths) = serde_json::from_str::<Vec<String>>(paths_str) else {
+        let Ok(raw_paths) = parse_bounded_string_array(
+            paths_str,
+            totaldrop_windows_bridge::activation::MAX_SELECTION_ITEMS,
+        ) else {
             return 0;
         };
 
