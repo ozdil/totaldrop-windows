@@ -96,7 +96,7 @@ if [ "${1:-}" = "--package-staged" ]; then
   mkdir -p "$OUT_DIR"
   stage_root=$(mktemp -d)
   trap 'rm -rf "$stage_root"' EXIT
-  cp -R "$STAGE_IN/." "$stage_root/"
+  cp -R -P "$STAGE_IN/." "$stage_root/"
   printf 'unit=%s\narch=%s\nformat=%s\ntarget=%s\n' "windows-portable-zip-x86_64" "x86_64" "portable-zip" "x86_64-pc-windows-msvc" >"$stage_root/BUILD_METADATA.txt"
   resolve_python
   WIN_STAGE_ROOT=$(to_win_path "$stage_root")
@@ -107,11 +107,19 @@ from pathlib import Path
 
 stage = Path(sys.argv[1])
 out_zip = Path(sys.argv[2])
-epoch = max(int(sys.argv[3]), 315532800)
+raw_epoch = int(sys.argv[3])
+if raw_epoch < 315532800 or raw_epoch > 4354819199:
+    raise SystemExit(f"error: SOURCE_DATE_EPOCH={raw_epoch} outside valid DOS ZIP range [315532800, 4354819199]")
+epoch = raw_epoch
 dt = datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc)
 zip_dt = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 
-files = sorted(p for p in stage.rglob("*") if p.is_file())
+files = []
+for path in sorted(stage.rglob("*")):
+    if path.is_symlink():
+        raise SystemExit(f"error: refusing symlink in staged archive input: {path}")
+    if path.is_file():
+        files.append(path)
 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for path in files:
         rel = path.relative_to(stage).as_posix()

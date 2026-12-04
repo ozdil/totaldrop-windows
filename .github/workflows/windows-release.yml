@@ -61,6 +61,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  PYTHONUTF8: "1"
   SOURCE_DATE_EPOCH: "1760000000"
 
 jobs:
@@ -107,6 +108,7 @@ jobs:
               echo "::error::Release tag version '$tag_ver' does not match TotalDrop.WinUI.csproj <Version> '$csproj_ver'."
               exit 1
             fi
+            python3 tools/check-versions.py
             python3 tools/check-versions.py --store --require-store-identity
             store_msix_ver=$(python3 -c 'import xml.etree.ElementTree as ET; ns="{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"; r=ET.parse("target-x86_64/Package.x64.appxmanifest").getroot(); print(r.find(f"{ns}Identity").attrib["Version"])')
             {
@@ -166,6 +168,13 @@ jobs:
               raise SystemExit(f"error: {ver_errors[0]}")
           if not re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", app_ver):
               raise SystemExit(f"error: invalid app_version: {app_ver!r}")
+          csproj_root = ET.parse("ui-winui3-fluent2/TotalDrop.WinUI.csproj").getroot()
+          csproj_ver_el = csproj_root.find("./PropertyGroup/Version")
+          csproj_ver = csproj_ver_el.text.strip() if csproj_ver_el is not None and csproj_ver_el.text else ""
+          if app_ver != csproj_ver:
+              raise SystemExit(
+                  f"error: workflow_dispatch app_version {app_ver!r} does not match TotalDrop.WinUI.csproj <Version> {csproj_ver!r}"
+              )
           if ident_name and not cv.IDENTITY_NAME_RE.fullmatch(ident_name):
               raise SystemExit(f"error: invalid identity_name: {ident_name!r}")
           if publisher:

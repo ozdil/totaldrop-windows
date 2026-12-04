@@ -141,10 +141,12 @@ STORE_LANGUAGE_ALLOWLIST: dict[str, str] = {
 AUTONYMS: dict[str, str] = {tag: autonym for tag, _, autonym in CANONICAL_STORE_LOCALES}
 RTL_LOCALES: frozenset[str] = frozenset({"ar", "fa", "he", "ur"})
 
-# Explicit Windows-safe ARB key allowlist (zero Linux/Android/non-Windows leakage, zero critical security keys).
+# Explicit Windows-safe ARB key allowlist (zero Linux/Android/non-Windows leakage, zero unshipped QR claims, zero critical security keys).
 DESCRIPTION_ARB_KEYS: tuple[str, ...] = (
     "appTagline",
-    "metainfoAbout",
+    "desktopComment",
+    "homeFooter",
+    "sameNetworkNote",
     "settingsPrivacyBody",
     "settingsWordsEnglish",
     "settingsAboutBody",
@@ -166,7 +168,7 @@ RELEASE_NOTES_ARB_KEYS: tuple[str, ...] = (
     "settingsAboutBody",
 )
 ALLOWED_STORE_ARB_KEYS: frozenset[str] = frozenset(
-    {"desktopComment", "desktopKeywords", "desktopGenericName"}
+    {"desktopComment", "desktopKeywords", "desktopGenericName", "settingsServer"}
     | set(DESCRIPTION_ARB_KEYS)
     | set(FEATURE_ARB_KEYS)
     | set(RELEASE_NOTES_ARB_KEYS)
@@ -189,6 +191,7 @@ PROHIBITED_WORD_TERMS: tuple[str, ...] = (
     "Nautilus",
     "registered trademark",
     "AppContainer",
+    "QR",
 )
 PROHIBITED_WORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (term, re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", re.IGNORECASE))
@@ -714,7 +717,14 @@ def generate_document(
         reviewed = True if tag == TEMPLATE_LOCALE else bool(languages_meta.get(tag, {}).get("reviewed", False))
         short_desc = strings["desktopComment"].strip()
         description = "\n\n".join(strings[k].strip() for k in DESCRIPTION_ARB_KEYS)
-        features = [strings[k].strip() for k in FEATURE_ARB_KEYS]
+        features = []
+        for key in FEATURE_ARB_KEYS:
+            val = strings[key].strip()
+            if key == "settingsServerHelp":
+                prefixed = f"{strings['settingsServer'].strip()}: {val}"
+                if len(prefixed) <= MAX_FEATURE_LENGTH:
+                    val = prefixed
+            features.append(val)
         search_terms = build_search_terms(strings)
         release_notes = "\n".join(strings[k].strip() for k in RELEASE_NOTES_ARB_KEYS)
         screenshots = list(screenshots_by_locale.get(tag, [])) if screenshots_by_locale is not None else []

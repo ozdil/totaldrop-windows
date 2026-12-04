@@ -3,7 +3,7 @@
 
 # Microsoft Partner Center Pre-Submission Governance Checklist (Plane A)
 
-This checklist documents every manual human-governance decision and Partner Center action required before reserving `"TotalDrop"` or uploading a `.msixupload` package to the Microsoft Store (per `totaldrop/docs/kararlar/0016-windows-microsoft-store.md` and Microsoft Store Policies v7.20).
+This checklist documents every manual human-governance decision and Partner Center action required before reserving `"TotalDrop"` or uploading a `.msixupload` package to the Microsoft Store (per `totaldrop-core/docs/decisions/0016-windows-microsoft-store.md` and Microsoft Store Policies v7.20).
 
 Related documentation:
 - End-to-end release & ADR 0016 Step 6 runbook: [docs/microsoft-store-release.md](microsoft-store-release.md)
@@ -24,7 +24,7 @@ Irreversible Microsoft Partner Center platform constraints:
 Inspect **Partner Center -> Account settings -> Legal info** (`Publisher display name` and `Windows publisher ID`) and record an explicit maintainer decision choosing one path before reserving `"TotalDrop"`:
 
 - **Path A (Verify Brand on Individual Account):** Contact Partner Center Engage Center to confirm in writing whether an unpaid, non-commercial open-source Individual developer may publish under the display name `"TotalDrop"` under Policy 10.14. Archive the written confirmation before reserving the product name.
-- **Path B (Personal Individual Publisher):** Publish under the personal legal name `"Ozan Özdil"` as a non-commercial Individual developer (classified as an EU DSA **non-trader** so no public personal home address or phone number is displayed), and record an ADR 0012 addendum documenting the personal publisher display name exception.
+- **Path B (Personal Individual Publisher):** Publish under the exact, case-sensitive personal legal name from Partner Center Legal Info (e.g., `"OZAN ÖZDİL"`) as a non-commercial Individual developer (classified as an EU DSA **non-trader** so no public personal home address or phone number is displayed), and record an ADR 0012 addendum documenting the personal publisher display name exception.
 - **Path C (Company Account):** Defer Microsoft Store submission until TotalDrop has a registered legal entity (with D-U-N-S / official government registration documents) and opens a Company Partner Center account, which also unlocks organization team roles (eliminating single-user bus factor) and Microsoft Entra ID integration for `msstore` CLI CI automation.
 
 ---
