@@ -1104,21 +1104,34 @@ def check_subplatforms_and_workflows(repo_root: Path, errors: list[str]) -> None
                     f"{script_path.relative_to(repo_root)}: missing expected artifact {expected_artifact}"
                 )
         workflow_path = repo_root / data["workflow"]
-        if expected_artifact not in workflow_path.read_text(encoding="utf-8"):
+        workflow_text = workflow_path.read_text(encoding="utf-8")
+        msix_manifest_rel = (
+            "target-x86_64/Package.x64.appxmanifest"
+            if (fmt, arch) == ("msix", "x86_64")
+            else "target-arm64/Package.arm64.appxmanifest"
+            if (fmt, arch) == ("msix", "arm64")
+            else None
+        )
+        if expected_artifact not in workflow_text and not (
+            msix_manifest_rel is not None and msix_manifest_rel in workflow_text
+        ):
             errors.append(
                 f"{workflow_path.relative_to(repo_root)}: missing expected artifact {expected_artifact}"
             )
 
     ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    for arch_tag in ("x64", "arm64"):
+    for arch_tag, manifest_rel in (
+        ("x64", "target-x86_64/Package.x64.appxmanifest"),
+        ("arm64", "target-arm64/Package.arm64.appxmanifest"),
+    ):
         expected_ci_msix = f"TotalDrop_{MSIX_VERSION}_{arch_tag}.msix"
-        if expected_ci_msix not in ci_text:
+        if expected_ci_msix not in ci_text and manifest_rel not in ci_text:
             errors.append(
-                f".github/workflows/ci.yml: missing expected {arch_tag} MSIX filename {expected_ci_msix}"
+                f".github/workflows/ci.yml: missing {arch_tag} MSIX filename ({expected_ci_msix}) "
+                f"or dynamic manifest read ({manifest_rel})"
             )
-    expected_ci_flag = f"--expected-version {MSIX_VERSION}"
-    if expected_ci_flag not in ci_text:
-        errors.append(f".github/workflows/ci.yml: missing `{expected_ci_flag}`")
+    if "--expected-version" not in ci_text:
+        errors.append(".github/workflows/ci.yml: missing `--expected-version` flag in verify-msix-artifact.py call")
 
     verifier_text = (repo_root / "tools" / "verify-msix-artifact.py").read_text(encoding="utf-8")
     for const_name, expected_val in (
@@ -1277,10 +1290,14 @@ def check_store_mode(
                     effective_ver,
                 )
 
+        csproj_app_ver: str | None = None
         csproj_path = repo_root / "ui-winui3-fluent2" / "TotalDrop.WinUI.csproj"
         if csproj_path.is_file():
             try:
                 csproj_root = ET.fromstring(csproj_path.read_text(encoding="utf-8"))
+                ver_elems = csproj_root.findall(".//Version")
+                if len(ver_elems) == 1 and ver_elems[0].text:
+                    csproj_app_ver = ver_elems[0].text.strip()
                 for tag in ("AssemblyVersion", "FileVersion"):
                     elems = csproj_root.findall(f".//{tag}")
                     val = (elems[0].text or "").strip() if len(elems) == 1 else None
@@ -1295,9 +1312,10 @@ def check_store_mode(
 
         ffi_lib_path = repo_root / "crates" / "totaldrop-windows-ffi" / "src" / "lib.rs"
         if ffi_lib_path.is_file():
+            ffi_lib_text = ffi_lib_path.read_text(encoding="utf-8")
             m_ffi_msix = re.search(
                 r'pub const MSIX_VERSION:\s*&str\s*=\s*"([^"]+)"',
-                ffi_lib_path.read_text(encoding="utf-8"),
+                ffi_lib_text,
             )
             expect_eq(
                 errors,
@@ -1305,6 +1323,32 @@ def check_store_mode(
                 m_ffi_msix.group(1) if m_ffi_msix else None,
                 effective_ver,
             )
+            if csproj_app_ver is not None:
+                uses_cargo_pkg = bool(
+                    re.search(
+                        r'pub const APP_VERSION:\s*&str\s*=\s*env!\(\s*"CARGO_PKG_VERSION"\s*\)\s*;',
+                        ffi_lib_text,
+                    )
+                )
+                if not uses_cargo_pkg:
+                    m_app = re.search(r'pub const APP_VERSION:\s*&str\s*=\s*"([^"]+)"', ffi_lib_text)
+                    expect_eq(
+                        errors,
+                        "crates/totaldrop-windows-ffi/src/lib.rs APP_VERSION",
+                        m_app.group(1) if m_app else None,
+                        csproj_app_ver,
+                    )
+
+        if csproj_app_ver is not None:
+            for crate_rel in (
+                "crates/totaldrop-windows-ffi/Cargo.toml",
+                "crates/totaldrop-explorer-ext/Cargo.toml",
+            ):
+                crate_toml = repo_root / crate_rel
+                if crate_toml.is_file():
+                    data = tomllib.loads(crate_toml.read_text(encoding="utf-8"))
+                    pkg_ver = data.get("package", {}).get("version")
+                    expect_eq(errors, f"{crate_rel} package.version", pkg_ver, csproj_app_ver)
 
         verifier_path = repo_root / "tools" / "verify-msix-artifact.py"
         if verifier_path.is_file():

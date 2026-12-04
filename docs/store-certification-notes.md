@@ -41,7 +41,7 @@ To allow direct peer-to-peer QUIC transfers over the user's local Wi-Fi or Ether
 
 - **Minimal attack surface:** Permits **inbound UDP only** to `totaldrop-winui.exe` on **Private networks only** (`Profile="private"`). Zero Public-network rules, zero Domain-network rules, and zero TCP listening rules are declared.
 - **Automatic lifecycle management:** Windows installs the rule atomically with the MSIX package and removes it completely upon uninstall.
-- **End-to-end encryption:** Every transfer performs a PAKE (`CPace`) + post-quantum hybrid (`Noise XXpsk3` + `ML-KEM-768`) handshake verified by 4 human-readable English words before any file metadata or payload is sent.
+- **End-to-end encryption:** Every transfer performs a PAKE (`CPace`) + post-quantum hybrid (`Noise XXpsk3` + `ML-KEM-768`) handshake, displays 4 human-readable English verification words alongside the incoming offer summary (file names and sizes), and requires explicit receiver acceptance before any file payload is sent.
 
 ---
 
@@ -53,14 +53,14 @@ TotalDrop requires **no account, no login, no credentials, no phone number, no e
 1. Install TotalDrop on the Windows 11 test PC and install TotalDrop (Windows, Linux, Android, or CLI) on a second device on the same network or over the internet.
 2. **Send files:** On the Windows 11 PC, open **Send**, choose any test file or folder (or drag and drop it onto the Send card), and click **Create code**. Note the generated transfer code (e.g., `7-harbor-rocket`).
 3. **Receive files:** On the second device, open **Receive**, enter the transfer code, and connect. Confirm that both devices display the **same 4 English verification words**, then click **Accept** on the receiver. Confirm the file arrives intact in `Downloads\TotalDrop` (or the chosen destination folder).
-4. **Plain-text transfer:** Switch to **Text** mode on **Send**, type a short message, create a code, connect from the receiver, verify the 4 matching English words, and accept. Confirm the text appears in memory with a **Copy** button and is never written to disk automatically.
-5. **Decline / Cancel:** Start another transfer and verify **Decline** (on receiver) or **Cancel** (with confirmation dialog on sender) cleanly aborts the session and returns both devices to idle.
+4. **Plain-text transfer:** Switch to **Send text** mode on **Send**, type a short message, create a code, connect from the receiver, verify the 4 matching English words, and accept. Confirm the text appears in memory with a **Copy text** button and is never written to disk automatically.
+5. **Decline / Stop / Cancel:** Start another transfer and verify **Decline** (on receiver), **Stop** (during active receive), or **Cancel** (with confirmation dialog on sender) cleanly aborts the session and returns both devices to idle.
 
 ### Option B — Single-PC Functional Inspection (No Second Device Required)
 1. **Launch & theming:** Launch TotalDrop from the Start menu and verify Fluent 2 layout in Light, Dark, and High Contrast themes.
 2. **File Explorer context menu:** Right-click any file or folder in Windows 11 File Explorer and click **"Send with TotalDrop"** directly in the top-level menu. Confirm TotalDrop opens (or focuses its single window) on the **Send** view with the selected items queued.
 3. **Protocol URI handling:** Open `totaldrop://r/7-harbor-rocket` from `Win+R` or a browser. Confirm TotalDrop focuses the **Receive** view with the validated code pre-filled without auto-dialing the network until the user clicks **Connect**.
-4. **Settings & Privacy Mode:** Open **Settings** from the navigation footer. Verify the default rendezvous server (`wss://rendezvous.totaldrop.app`), inspect the **Privacy mode** toggle confirmation dialog, and confirm settings persist locally in `%LOCALAPPDATA%\TotalDrop\settings.json`.
+4. **Settings & Privacy Mode:** Open **Settings** from the top navigation bar. Verify the default rendezvous server (`wss://rendezvous.totaldrop.app`), inspect the **Privacy mode** toggle confirmation dialog, and confirm settings persist locally in `%LOCALAPPDATA%\TotalDrop\settings.json`.
 
 ---
 
