@@ -208,9 +208,16 @@ impl SessionEntry {
             && !inner.destroyed
             && !inner.terminal
         {
-            if matches!(event, SessionEvent::Progress { .. })
+            if let SessionEvent::Progress {
+                percent: ref new_pct,
+                ..
+            } = event
                 && let Some(last) = inner.events.back_mut()
-                && matches!(last, SessionEvent::Progress { .. })
+                && let SessionEvent::Progress {
+                    percent: ref last_pct,
+                    ..
+                } = *last
+                && last_pct.whole == new_pct.whole
             {
                 *last = event;
                 return;
@@ -1935,8 +1942,8 @@ mod tests {
         let inner = entry.state.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             inner.events.len(),
-            2,
-            "consecutive Progress events must coalesce into a single latest entry"
+            102,
+            "5,000 Progress updates must coalesce to 1 CodeReady + 101 integer percent milestones"
         );
         assert!(matches!(
             inner.events.front(),
@@ -1948,6 +1955,31 @@ mod tests {
                 done_bytes: 5_000,
                 ..
             })
+        ));
+        drop(inner);
+
+        // Even oscillating percentages can never push the queue past MAX_SESSION_EVENTS (256)
+        // or evict the leading CodeReady event.
+        for i in 0..1_000u64 {
+            let done_bytes = if (i & 1) == 0 { 1_000 } else { 2_500 };
+            let percent = entry.localizer.format_percent(done_bytes, 5_000);
+            entry.push_event(SessionEvent::Progress {
+                done_bytes,
+                total_bytes: 5_000,
+                formatted_done: entry.localizer.format_bytes(done_bytes),
+                formatted_total: entry.localizer.format_bytes(5_000),
+                percent,
+            });
+        }
+        let inner = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            inner.events.len() <= 256,
+            "queue exceeded hard bound: {}",
+            inner.events.len()
+        );
+        assert!(matches!(
+            inner.events.front(),
+            Some(SessionEvent::CodeReady { .. })
         ));
         Ok(())
     }
