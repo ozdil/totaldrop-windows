@@ -17,6 +17,7 @@ namespace TotalDrop.WinUI.Tests;
 /// sibling <c>totaldrop-servers</c> repository. Excluded from single-repo PR CI via
 /// <c>--filter "FullyQualifiedName!~LoopbackRelayTransferTests"</c>.
 /// </summary>
+[Collection("FfiShutdown")]
 public sealed class LoopbackRelayTransferTests
 {
     private sealed class LoopbackServerProcess : IDisposable

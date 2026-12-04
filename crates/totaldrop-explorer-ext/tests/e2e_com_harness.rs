@@ -598,8 +598,10 @@ mod win_com_e2e {
                 return Err(format!("CreateNamedPipeW failed for {pipe_path}").into());
             }
             let raw_addr = handle as usize;
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
             let jh = thread::spawn(move || -> Result<Vec<u8>, String> {
                 let h = raw_addr as HANDLE;
+                let _ = ready_tx.send(());
                 // SAFETY: `ConnectNamedPipe` waits for the client on `h`.
                 let conn = unsafe { ConnectNamedPipe(h, ptr::null_mut()) };
                 if conn == 0 {
@@ -639,7 +641,9 @@ mod win_com_e2e {
                 }
                 Ok(received)
             });
-            thread::sleep(Duration::from_millis(30));
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| "SingleShotPipeServer thread failed to start")?;
             Ok(Self {
                 pipe_path_w: pipe_w,
                 handle: Some(jh),
