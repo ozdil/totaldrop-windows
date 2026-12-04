@@ -279,9 +279,33 @@ public sealed partial class SendPage : Page
         }
     }
 
+    internal void TriggerAddFilesPicker()
+    {
+        if (ViewModel.Phase == SendPhase.Idle && ViewModel.Mode == SendInputMode.Files)
+        {
+            OnAddFilesClick(this, new RoutedEventArgs());
+        }
+    }
+
+    internal void TriggerAddFolderPicker()
+    {
+        if (ViewModel.Phase == SendPhase.Idle && ViewModel.Mode == SendInputMode.Files)
+        {
+            OnAddFolderClick(this, new RoutedEventArgs());
+        }
+    }
+
+    private void OnRevealItemInFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: TransferItemModel item })
+        {
+            _ = WindowsShellReveal.TryRevealItemInParent(item.UnprefixedPath);
+        }
+    }
+
     private void OnRemoveItemClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: TransferItemModel item })
+        if (sender is FrameworkElement { Tag: TransferItemModel item })
         {
             ViewModel.RemoveItem(item);
         }
