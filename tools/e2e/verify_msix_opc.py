@@ -900,6 +900,7 @@ def verify_msix_archive(
     milestone: str = "M1",
     expect_signed: bool = False,
     pri_dump: Path | None = None,
+    store_mode: bool = False,
 ) -> None:
     if not msix_path.is_file():
         raise ValueError(f"MSIX file not found: {msix_path}")
@@ -936,6 +937,10 @@ def verify_msix_archive(
 
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{msix_path.name}: AppxSignature.p7x is empty")
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+            raise ValueError(
+                f"{msix_path.name}: unsigned Store MSIX must not contain pre-signed AppxSignature.p7x"
+            )
 
         forbidden_entries = [
             n
@@ -981,6 +986,12 @@ def verify_msix_archive(
                 f"{msix_path.name}: ProcessorArchitecture={ident.attrib.get('ProcessorArchitecture')!r} "
                 f"!= expected {expected_arch!r}"
             )
+        if store_mode:
+            _validate_quad(
+                ident.attrib.get("Version", ""),
+                store_mode=True,
+                label=f"{msix_path.name} Identity/@Version",
+            )
         if milestone in ("M3", "M4"):
             for el in root.iter():
                 if _local_tag(el) == "Class" and "Path" in el.attrib:
@@ -1013,6 +1024,16 @@ def _validate_quad(version: str, *, store_mode: bool, label: str) -> tuple[int, 
     return quad  # type: ignore[return-value]
 
 
+def _validate_store_identity(name: str, publisher: str, *, allow_test_identity: bool, label: str) -> None:
+    if not re.match(r"^(?:.*,)?\s*CN\s*=\s*[^,\s][^,]*", publisher):
+        raise ValueError(f"{label}: Identity/@Publisher={publisher!r} must be a valid X.500 CN=... distinguished name")
+    if not allow_test_identity:
+        if name == "TotalDrop.TotalDrop" or publisher == "CN=TotalDrop":
+            raise ValueError(
+                f"{label}: placeholder Identity (Name={name!r}, Publisher={publisher!r}) is forbidden in Store mode"
+            )
+
+
 def verify_msixbundle_archive(
     bundle_path: Path,
     *,
@@ -1020,6 +1041,7 @@ def verify_msixbundle_archive(
     expect_signed: bool = False,
     expected_version: str | None = None,
     store_mode: bool = False,
+    allow_test_identity: bool = False,
 ) -> dict[str, Any]:
     """Independent opaque-box verifier for dual-arch (x64 + arm64) .msixbundle containers."""
     if not bundle_path.is_file():
@@ -1051,6 +1073,10 @@ def verify_msixbundle_archive(
             raise ValueError(f"{bundle_path.name}: missing required OPC bundle entries: {missing}")
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{bundle_path.name}: AppxSignature.p7x is empty")
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+            raise ValueError(
+                f"{bundle_path.name}: unsigned Store .msixbundle must not contain pre-signed AppxSignature.p7x"
+            )
 
         for opc_xml_name in ("AppxBlockMap.xml", "[Content_Types].xml"):
             try:
@@ -1074,6 +1100,13 @@ def verify_msixbundle_archive(
         if not b_name or not b_pub or not b_ver:
             raise ValueError(f"{bundle_path.name}: incomplete bundle <Identity> attributes")
         _validate_quad(b_ver, store_mode=store_mode, label=f"{bundle_path.name} Identity/@Version")
+        if store_mode:
+            _validate_store_identity(
+                b_name,
+                b_pub,
+                allow_test_identity=allow_test_identity,
+                label=bundle_path.name,
+            )
         if expected_version is not None and b_ver != expected_version:
             raise ValueError(
                 f"{bundle_path.name}: bundle Version {b_ver!r} != expected {expected_version!r}"
@@ -1121,7 +1154,13 @@ def verify_msixbundle_archive(
 
                 slice_path = tmp_dir / Path(p_file).name
                 slice_path.write_bytes(zf.read(p_file))
-                verify_msix_archive(slice_path, arch=p_arch, milestone=milestone, expect_signed=False)
+                verify_msix_archive(
+                    slice_path,
+                    arch=p_arch,
+                    milestone=milestone,
+                    expect_signed=False,
+                    store_mode=store_mode,
+                )
 
                 with zipfile.ZipFile(slice_path, "r") as inner_zf:
                     inner_root = ET.fromstring(inner_zf.read("AppxManifest.xml"))
@@ -1156,9 +1195,10 @@ def verify_msixbundle_archive(
             "AppxMetadata/AppxBundleManifest.xml",
             "AppxBlockMap.xml",
             "[Content_Types].xml",
-            "AppxSignature.p7x",
             "AppxMetadata/CodeIntegrity.cat",
         }
+        if expect_signed or not store_mode:
+            allowed_bundle_files.add("AppxSignature.p7x")
         unexpected_bundle_entries = sorted(
             n
             for n in names
@@ -1192,6 +1232,7 @@ def verify_msixupload_archive(
     expected_bundle_path: Path | None = None,
     expected_version: str | None = None,
     store_mode: bool = False,
+    allow_test_identity: bool = False,
 ) -> dict[str, Any]:
     """Independent opaque-box verifier for Partner Center .msixupload containers."""
     if not upload_path.is_file():
@@ -1249,6 +1290,7 @@ def verify_msixupload_archive(
                 expect_signed=False,
                 expected_version=expected_version,
                 store_mode=store_mode,
+                allow_test_identity=allow_test_identity,
             )
 
         expected_appxsyms = {f"{Path(pf).stem}.appxsym" for pf in bundle_info["slices"].values()}
@@ -1262,8 +1304,16 @@ def verify_msixupload_archive(
             )
 
         all_pdbs: set[str] = set()
+        sym_hashes: dict[str, str] = {}
         for sym_name in sorted(appxsyms):
             sym_bytes = zf.read(sym_name)
+            sym_sha = hashlib.sha256(sym_bytes).hexdigest()
+            if sym_sha in sym_hashes:
+                raise ValueError(
+                    f"{upload_path.name}: duplicate .appxsym archive SHA-256 between "
+                    f"{sym_hashes[sym_sha]!r} and {sym_name!r} (x64 and arm64 symbols must be distinct)"
+                )
+            sym_hashes[sym_sha] = sym_name
             sym_pdbs = _verify_appxsym_bytes(sym_bytes, f"{upload_path.name}/{sym_name}")
             missing_pdbs = sorted(REQUIRED_UPLOAD_PDBS - sym_pdbs)
             if missing_pdbs:
@@ -1484,11 +1534,11 @@ def _build_synthetic_bundle_bytes(
     return buf.getvalue()
 
 
-def _build_synthetic_appxsym_bytes() -> bytes:
+def _build_synthetic_appxsym_bytes(tag: bytes = b"") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for pdb in sorted(REQUIRED_UPLOAD_PDBS):
-            zf.writestr(pdb, b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00")
+            zf.writestr(pdb, b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00" + tag)
     return buf.getvalue()
 
 
@@ -1792,7 +1842,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
         store_ver = "1.0.1.0"
 
         def t1_f22_03() -> str:
-            # Self-test repo's bundle verifier CLI first (47/47 total, 29/29 baseline)
+            # Self-test repo's bundle verifier CLI first (50/50 total, 29/29 baseline)
             p_st = subprocess.run(
                 [sys.executable, "-B", "-W", "error", str(repo_root / "tools" / "verify-msix-artifact.py"), "--self-test-bundle"],
                 cwd=str(repo_root),
@@ -1800,7 +1850,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                 text=True,
                 check=False,
             )
-            if p_st.returncode != 0 or "47/47" not in p_st.stdout or "29/29" not in p_st.stdout:
+            if p_st.returncode != 0 or "50/50" not in p_st.stdout or "29/29" not in p_st.stdout:
                 raise AssertionError(
                     f"tools/verify-msix-artifact.py --self-test-bundle failed: {p_st.stdout}\n{p_st.stderr}"
                 )
@@ -1822,14 +1872,15 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                         ("arm64", store_ver, f"TotalDrop_{store_ver}_arm64.msix", arm64_bytes),
                     ],
                 )
-                sym_bytes = _build_synthetic_appxsym_bytes()
+                sym_x64 = _build_synthetic_appxsym_bytes(b"x64")
+                sym_arm64 = _build_synthetic_appxsym_bytes(b"arm64")
                 bundle_path = tmp_dir / f"TotalDrop-{store_ver}.msixbundle"
                 bundle_path.write_bytes(bundle_bytes)
                 upload_path = tmp_dir / f"TotalDrop-{store_ver}.msixupload"
                 with zipfile.ZipFile(upload_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                     zf.writestr(bundle_path.name, bundle_bytes)
-                    zf.writestr(f"TotalDrop_{store_ver}_x64.appxsym", sym_bytes)
-                    zf.writestr(f"TotalDrop_{store_ver}_arm64.appxsym", sym_bytes)
+                    zf.writestr(f"TotalDrop_{store_ver}_x64.appxsym", sym_x64)
+                    zf.writestr(f"TotalDrop_{store_ver}_arm64.appxsym", sym_arm64)
 
                 info = verify_msixupload_archive(
                     upload_path,
@@ -1850,7 +1901,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                 )
                 if not ok:
                     raise AssertionError(f"tools/verify-msix-artifact.py rejected valid .msixupload: {msg}")
-            return "dual-arch .msixbundle + .msixupload (2 .appxsym, 3 PDBs, SHA-256 parity) & 47/47 (29/29 baseline) self-test PASS"
+            return "dual-arch .msixbundle + .msixupload (2 distinct .appxsym, 3 PDBs, SHA-256 parity) & 50/50 (29/29 baseline) self-test PASS"
 
         def t1_f22_05() -> str:
             arm64_artifact_name, arm64_ver = resolve_recipe_artifact_name(repo_root, "arm64")
@@ -2091,7 +2142,34 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                             raise AssertionError(f"R2-C2-F4({tag}): expected {expect_tok!r}, got: {exc}") from exc
                     else:
                         raise AssertionError(f"R2-C2-F4({tag}): tampered .msixupload unexpectedly passed!")
-            return "both verifiers rejected bare standalone .msix + R2-C2-F4 bundle/.appxsym smuggling (dup manifest, symlink, traversal, .pfx, non-MSF-7.00 PDB)"
+
+                # (c) Duplicate identical .appxsym across x64 & arm64 must be rejected
+                dup_sym_up = tmp_dir / "dup-sym.msixupload"
+                with zipfile.ZipFile(dup_sym_up, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr(f"TotalDrop-{store_ver}.msixbundle", good_bundle_bytes)
+                    zf.writestr(f"TotalDrop_{store_ver}_x64.appxsym", sym_bytes)
+                    zf.writestr(f"TotalDrop_{store_ver}_arm64.appxsym", sym_bytes)
+                try:
+                    verify_msixupload_archive(dup_sym_up, milestone="M4", expected_version=store_ver, store_mode=True)
+                except ValueError as exc:
+                    if "duplicate .appxsym" not in str(exc).lower():
+                        raise AssertionError(f"duplicate .appxsym rejection lacked diagnostic: {exc}") from exc
+                else:
+                    raise AssertionError("verify_msixupload_archive accepted identical x64/arm64 .appxsym archives!")
+
+                # (d) Unsigned Store .msixbundle containing stray AppxSignature.p7x must be rejected
+                signed_store_bundle = tmp_dir / "stray-sig.msixbundle"
+                signed_store_bundle.write_bytes(good_bundle_bytes)
+                with zipfile.ZipFile(signed_store_bundle, "a") as zf:
+                    zf.writestr("AppxSignature.p7x", b"STRAY-SIG")
+                try:
+                    verify_msixbundle_archive(signed_store_bundle, milestone="M4", expected_version=store_ver, store_mode=True)
+                except ValueError as exc:
+                    if "appxsignature.p7x" not in str(exc).lower():
+                        raise AssertionError(f"stray AppxSignature.p7x error lacked diagnostic: {exc}") from exc
+                else:
+                    raise AssertionError("verify_msixbundle_archive accepted stray AppxSignature.p7x in unsigned Store mode!")
+            return "both verifiers rejected bare standalone .msix + R2-C2-F4 bundle/.appxsym smuggling (dup manifest, symlink, traversal, .pfx, non-MSF-7.00 PDB, dup .appxsym, stray AppxSignature.p7x)"
 
         def t2_f22_04() -> str:
             with tempfile.TemporaryDirectory(prefix="td-f22-04-") as tmp:
@@ -2223,6 +2301,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--msixupload", type=Path, default=None, help="Path to .msixupload archive to verify.")
     parser.add_argument("--expected-version", type=str, default=None, help="Expected 4-part version quad.")
     parser.add_argument("--store-mode", action="store_true", help="Enforce Microsoft Store Major >= 1, Revision == 0.")
+    parser.add_argument(
+        "--allow-test-identity",
+        action="store_true",
+        help="Permit temporary TotalDrop.TotalDrop / CN=TotalDrop identity during Store-mode dry runs.",
+    )
     parser.add_argument("--arch", choices=("x64", "x86_64", "arm64"), default="x64")
     parser.add_argument("--milestone", choices=("M1", "M2", "M3", "M4"), default="M4")
     parser.add_argument("--expect-signed", action="store_true")
@@ -2262,6 +2345,7 @@ def main(argv: list[str] | None = None) -> int:
                 expected_bundle_path=args.bundle,
                 expected_version=args.expected_version,
                 store_mode=args.store_mode,
+                allow_test_identity=args.allow_test_identity,
             )
             print(f"verify_msix_opc MSIXUPLOAD OK: {args.msixupload} ({info['bundle']})")
             return 0
@@ -2272,6 +2356,7 @@ def main(argv: list[str] | None = None) -> int:
                 expect_signed=args.expect_signed,
                 expected_version=args.expected_version,
                 store_mode=args.store_mode,
+                allow_test_identity=args.allow_test_identity,
             )
             print(f"verify_msix_opc MSIXBUNDLE OK: {args.bundle} ({info['architectures']})")
             return 0
@@ -2282,6 +2367,7 @@ def main(argv: list[str] | None = None) -> int:
                 milestone=args.milestone,
                 expect_signed=args.expect_signed,
                 pri_dump=args.pri_dump,
+                store_mode=args.store_mode,
             )
             print(f"verify_msix_opc MSIX OK: {args.msix}")
             return 0

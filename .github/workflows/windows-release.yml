@@ -87,6 +87,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           INPUT_APP_VERSION: ${{ inputs.app_version }}
@@ -97,6 +98,10 @@ jobs:
           INPUT_ALLOW_TEST_IDENTITY: ${{ inputs.allow_test_identity }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" != "push" ] && [[ "$GITHUB_REF_FULL" == refs/tags/* ]]; then
+            echo "::error::workflow_dispatch may not target release tag ref '$GITHUB_REF_FULL' (push the signed tag directly)."
+            exit 1
+          fi
           if [ "$EVENT_NAME" = "push" ]; then
             git merge-base --is-ancestor "$COMMIT_SHA" origin/main || {
               echo "::error::Release tag $REF_NAME ($COMMIT_SHA) must be an ancestor of origin/main."
@@ -290,6 +295,7 @@ jobs:
       - name: Deep-verify x64 MSIX slice & SHA256SUMS
         shell: bash
         env:
+          APP_VERSION: ${{ needs.preflight.outputs.app_version }}
           STORE_MSIX_VERSION: ${{ needs.preflight.outputs.store_msix_version }}
           ALLOW_TEST_IDENTITY: ${{ needs.preflight.outputs.allow_test_identity }}
         run: |
@@ -302,10 +308,11 @@ jobs:
             --msix "dist/x64/TotalDrop_${STORE_MSIX_VERSION}_x64.msix" \
             --arch x64 \
             --expected-version "$STORE_MSIX_VERSION" \
+            --expected-app-version "$APP_VERSION" \
             --store-mode \
             --require-live-smoke \
             ${extra_args[@]+"${extra_args[@]}"} \
-            --pri-dump dist/work-x64/pri-work-x64/resources-x64.pri.xml
+            --pri-dump dist/x64/work-x64/pri-work-x64/resources-x64.pri.xml
           (cd dist/x64 && sha256sum -c SHA256SUMS)
       - name: Upload x64 MSIX & symbols slice
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -375,6 +382,7 @@ jobs:
       - name: Deep-verify ARM64 MSIX slice & SHA256SUMS
         shell: bash
         env:
+          APP_VERSION: ${{ needs.preflight.outputs.app_version }}
           STORE_MSIX_VERSION: ${{ needs.preflight.outputs.store_msix_version }}
           ALLOW_TEST_IDENTITY: ${{ needs.preflight.outputs.allow_test_identity }}
         run: |
@@ -387,10 +395,11 @@ jobs:
             --msix "dist/arm64/TotalDrop_${STORE_MSIX_VERSION}_arm64.msix" \
             --arch arm64 \
             --expected-version "$STORE_MSIX_VERSION" \
+            --expected-app-version "$APP_VERSION" \
             --store-mode \
             --require-live-smoke \
             ${extra_args[@]+"${extra_args[@]}"} \
-            --pri-dump dist/work-arm64/pri-work-arm64/resources-arm64.pri.xml
+            --pri-dump dist/arm64/work-arm64/pri-work-arm64/resources-arm64.pri.xml
           (cd dist/arm64 && sha256sum -c SHA256SUMS)
       - name: Upload ARM64 MSIX & symbols slice
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -463,12 +472,12 @@ jobs:
         run: (cd dist/store && sha256sum -c SHA256SUMS)
       - name: Attest Sigstore OIDC build provenance on release tags
         id: attest
-        if: startsWith(github.ref, 'refs/tags/windows-v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/windows-v') && needs.preflight.outputs.allow_test_identity == 'false'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/store/*.msixbundle, dist/store/*.msixupload"
       - name: Stage Sigstore attestation bundle alongside submission artifacts
-        if: startsWith(github.ref, 'refs/tags/windows-v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/windows-v') && needs.preflight.outputs.allow_test_identity == 'false'
         shell: bash
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}

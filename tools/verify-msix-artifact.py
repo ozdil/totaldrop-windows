@@ -481,6 +481,9 @@ assert act_msg.get("data", {}).get("animate") is True
 anim_off = take_json(lib.totaldrop_win_router_set_animations_json(router_id, 0))
 assert anim_off.get("data", {}).get("animate") is False
 
+anim_ff = take_json(lib.totaldrop_win_router_set_animations_json(router_id, 0xFF))
+assert anim_ff.get("data", {}).get("animate") is True
+
 idle_msg = take_json(lib.totaldrop_win_router_set_activity_json(router_id, b'{"state":"idle"}'))
 assert idle_msg.get("data", {}).get("animate") is False
 
@@ -2568,7 +2571,12 @@ def verify_pri_dump(pri_dump_path: Path) -> None:
             )
 
 
-def smoke_test_ffi_dll(dll_path: Path) -> None:
+def smoke_test_ffi_dll(
+    dll_path: Path,
+    *,
+    expected_app_version: str = EXPECTED_APP_VERSION,
+    expected_msix_version: str = EXPECTED_MSIX_VERSION,
+) -> None:
     """Invoke live C ABI exports in a short-lived child subprocess."""
     subprocess.run(
         [
@@ -2576,9 +2584,9 @@ def smoke_test_ffi_dll(dll_path: Path) -> None:
             "-c",
             _SMOKE_TEST_CHILD_SCRIPT,
             str(dll_path),
-            EXPECTED_APP_VERSION,
+            expected_app_version,
             EXPECTED_CORE_VERSION,
-            EXPECTED_MSIX_VERSION,
+            expected_msix_version,
         ],
         check=True,
     )
@@ -2642,6 +2650,8 @@ def verify_msix_archive(
     pri_dump: Path | None = None,
     run_live_smoke: bool = True,
     require_live_smoke: bool = False,
+    expected_app_version: str | None = None,
+    expected_ffi_msix_version: str | None = None,
 ) -> dict[str, object]:
     """Deep-verify a single-architecture .msix package (from disk Path or in-memory bytes)."""
     if isinstance(source, Path):
@@ -2687,9 +2697,10 @@ def verify_msix_archive(
 
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{label}: AppxSignature.p7x is empty")
-        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in raw_names):
             raise ValueError(
-                f"{label}: Store-mode MSIX must be unsigned (unexpected AppxSignature.p7x found)"
+                f"{label}: unexpected AppxSignature.p7x inside Store-mode unsigned package "
+                "(Microsoft Store signs Store submissions; do not upload self-signed packages)"
             )
 
         asset_entries = {n for n in names if n.lower().startswith("assets/") and not n.endswith("/")}
@@ -2837,13 +2848,24 @@ def verify_msix_archive(
             if sys.platform == "win32":
                 host_arch = _python_host_arch()
                 if host_arch == arch:
+                    smoke_app_ver = expected_app_version or EXPECTED_APP_VERSION
+                    if expected_ffi_msix_version is not None:
+                        smoke_msix_ver = expected_ffi_msix_version
+                    elif store_mode and not allow_test_identity and expected_version is not None:
+                        smoke_msix_ver = expected_version
+                    else:
+                        smoke_msix_ver = EXPECTED_MSIX_VERSION
                     with tempfile.TemporaryDirectory(prefix="totaldrop-msix-smoke-") as tmp:
                         tmp_dir = Path(tmp)
                         ffi_path = tmp_dir / "totaldrop_windows_ffi.dll"
                         ext_path = tmp_dir / "totaldrop_explorer_ext.dll"
                         ffi_path.write_bytes(ffi_bytes)
                         ext_path.write_bytes(ext_bytes)
-                        smoke_test_ffi_dll(ffi_path)
+                        smoke_test_ffi_dll(
+                            ffi_path,
+                            expected_app_version=smoke_app_ver,
+                            expected_msix_version=smoke_msix_ver,
+                        )
                         smoke_test_explorer_ext_dll(ext_path)
                 elif require_live_smoke:
                     raise ValueError(
@@ -2884,6 +2906,8 @@ def verify_msixbundle_archive(
     allow_test_identity: bool,
     run_live_smoke: bool = True,
     require_live_smoke: bool = False,
+    expected_app_version: str | None = None,
+    expected_ffi_msix_version: str | None = None,
 ) -> dict[str, object]:
     """Deep-verify a unified dual-arch (x64 + arm64) .msixbundle archive."""
     if isinstance(source, Path):
@@ -2916,9 +2940,10 @@ def verify_msixbundle_archive(
             raise ValueError(f"{label}: .msixbundle missing required OPC entries: {missing}")
         if expect_signed and zf.getinfo("AppxSignature.p7x").file_size <= 0:
             raise ValueError(f"{label}: AppxSignature.p7x is empty")
-        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in names):
+        if store_mode and not expect_signed and any(n.lower() == "appxsignature.p7x" for n in raw_names):
             raise ValueError(
-                f"{label}: Store-mode .msixbundle must be unsigned (unexpected AppxSignature.p7x found)"
+                f"{label}: unexpected AppxSignature.p7x inside Store-mode unsigned bundle "
+                "(Microsoft Store signs Store submissions; do not upload self-signed bundles)"
             )
 
         forbidden_bundle_exts = FORBIDDEN_KEY_EXTS + (".pdb", ".resw")
@@ -3069,6 +3094,8 @@ def verify_msixbundle_archive(
                 allow_test_identity=allow_test_identity,
                 run_live_smoke=run_live_smoke,
                 require_live_smoke=require_live_smoke,
+                expected_app_version=expected_app_version,
+                expected_ffi_msix_version=expected_ffi_msix_version,
             )
             if res["name"] != b_name:
                 raise ValueError(
@@ -3137,8 +3164,11 @@ def verify_msixupload_archive(
     store_mode: bool,
     allow_test_identity: bool,
     expected_bundle_path: Path | None = None,
+    verified_bundle_info: dict[str, object] | None = None,
     run_live_smoke: bool = True,
     require_live_smoke: bool = False,
+    expected_app_version: str | None = None,
+    expected_ffi_msix_version: str | None = None,
 ) -> dict[str, object]:
     """Deep-verify a Microsoft Store Partner Center .msixupload archive."""
     if not upload_path.is_file():
@@ -3184,6 +3214,7 @@ def verify_msixupload_archive(
         bundle_name = bundles[0]
         bundle_bytes = _read_zip_member(zf, bundle_name, label)
         bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+        reuse_verified = False
         if expected_bundle_path is not None:
             disk_bytes = expected_bundle_path.read_bytes()
             disk_sha = hashlib.sha256(disk_bytes).hexdigest()
@@ -3195,17 +3226,24 @@ def verify_msixupload_archive(
                 raise ValueError(
                     f"{label}: embedded {bundle_name} SHA-256 ({bundle_sha}) != --bundle ({disk_sha})"
                 )
+            if verified_bundle_info is not None and verified_bundle_info.get("sha256") == bundle_sha:
+                reuse_verified = True
 
-        bundle_info = verify_msixbundle_archive(
-            bundle_bytes,
-            f"{label}/{bundle_name}",
-            expected_version=expected_version,
-            expect_signed=expect_signed,
-            store_mode=store_mode,
-            allow_test_identity=allow_test_identity,
-            run_live_smoke=run_live_smoke,
-            require_live_smoke=require_live_smoke,
-        )
+        if reuse_verified and verified_bundle_info is not None:
+            bundle_info = verified_bundle_info
+        else:
+            bundle_info = verify_msixbundle_archive(
+                bundle_bytes,
+                f"{label}/{bundle_name}",
+                expected_version=expected_version,
+                expect_signed=expect_signed,
+                store_mode=store_mode,
+                allow_test_identity=allow_test_identity,
+                run_live_smoke=run_live_smoke,
+                require_live_smoke=require_live_smoke,
+                expected_app_version=expected_app_version,
+                expected_ffi_msix_version=expected_ffi_msix_version,
+            )
 
         package_files: dict[str, str] = bundle_info["package_files"]  # type: ignore[assignment]
         expected_appxsyms = {f"{Path(pf).stem}.appxsym" for pf in package_files.values()}
@@ -3219,8 +3257,16 @@ def verify_msixupload_archive(
             )
 
         combined_pdbs: set[str] = set()
+        sym_hashes: dict[str, str] = {}
         for sym_name in sorted(appxsyms):
             sym_bytes = _read_zip_member(zf, sym_name, label)
+            sym_sha = hashlib.sha256(sym_bytes).hexdigest()
+            if sym_sha in sym_hashes:
+                raise ValueError(
+                    f"{label}: duplicate .appxsym archive SHA-256 ({sym_sha}) shared by "
+                    f"{sym_hashes[sym_sha]!r} and {sym_name!r}; x64 and arm64 symbol archives must be distinct"
+                )
+            sym_hashes[sym_sha] = sym_name
             sym_pdbs = _verify_appxsym_bytes(sym_bytes, f"{label}/{sym_name}")
             missing_pdbs = sorted(REQUIRED_SYMBOL_PDBS - sym_pdbs)
             if missing_pdbs:
@@ -3564,11 +3610,12 @@ def _make_synthetic_bundle(
 def _make_synthetic_appxsym(
     pdb_names: tuple[str, ...],
     extra_entries: list[tuple[str, bytes]] | None = None,
+    tag: bytes = b"",
 ) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for pdb in pdb_names:
-            zf.writestr(pdb, b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00")
+            zf.writestr(pdb, b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00" + tag)
         if extra_entries:
             for extra_name, extra_bytes in extra_entries:
                 zf.writestr(extra_name, extra_bytes)
@@ -3584,7 +3631,7 @@ def _make_synthetic_upload(entries: list[tuple[str, bytes]]) -> bytes:
 
 
 def run_self_test_bundle() -> int:
-    """Run 38 positive and negative pure-Python synthetic self-tests against the real verifier."""
+    """Run positive and negative pure-Python synthetic self-tests against the real verifier."""
     repo_root = Path(__file__).resolve().parent.parent
     x64_tpl = (repo_root / "target-x86_64" / "Package.x64.appxmanifest").read_text(encoding="utf-8")
     arm64_tpl = (repo_root / "target-arm64" / "Package.arm64.appxmanifest").read_text(encoding="utf-8")
@@ -3618,7 +3665,9 @@ def run_self_test_bundle() -> int:
                 ("arm64", store_ver, f"TotalDrop_{store_ver}_arm64.msix", arm64_ok),
             ],
         )
-        sym_ok = _make_synthetic_appxsym(all_pdbs)
+        sym_x64_ok = _make_synthetic_appxsym(all_pdbs, tag=b"x64")
+        sym_arm64_ok = _make_synthetic_appxsym(all_pdbs, tag=b"arm64")
+        sym_ok = sym_x64_ok
         bundle_ok_path = tmp_dir / f"TotalDrop-{store_ver}.msixbundle"
         bundle_ok_path.write_bytes(bundle_ok_bytes)
         upload_ok_path = tmp_dir / f"TotalDrop-{store_ver}.msixupload"
@@ -3626,8 +3675,8 @@ def run_self_test_bundle() -> int:
             _make_synthetic_upload(
                 [
                     (bundle_ok_path.name, bundle_ok_bytes),
-                    (f"TotalDrop_{store_ver}_x64.appxsym", sym_ok),
-                    (f"TotalDrop_{store_ver}_arm64.appxsym", sym_ok),
+                    (f"TotalDrop_{store_ver}_x64.appxsym", sym_x64_ok),
+                    (f"TotalDrop_{store_ver}_arm64.appxsym", sym_arm64_ok),
                 ]
             )
         )
@@ -6595,9 +6644,80 @@ def run_self_test_bundle() -> int:
             "AlternateForm=UNPLATED",
         )
 
+        # Case 40: Identical x64 and arm64 .appxsym archives inside .msixupload must be rejected.
+        dup_sym_upload = tmp_dir / "40-dup-sym.msixupload"
+        dup_sym_upload.write_bytes(
+            _make_synthetic_upload(
+                [
+                    (bundle_ok_path.name, bundle_ok_bytes),
+                    (f"TotalDrop_{store_ver}_x64.appxsym", sym_x64_ok),
+                    (f"TotalDrop_{store_ver}_arm64.appxsym", sym_x64_ok),
+                ]
+            )
+        )
+        expect_fail(
+            "case-40-duplicate-appxsym-sha256",
+            lambda: verify_msixupload_archive(
+                dup_sym_upload,
+                expected_version=store_ver,
+                expect_signed=False,
+                store_mode=True,
+                allow_test_identity=False,
+                run_live_smoke=False,
+            ),
+            "duplicate .appxsym archive SHA-256",
+        )
+
+        # Case 41a/41b: Store-mode unsigned .msix and .msixbundle must reject stray AppxSignature.p7x.
+        signed_x64_store = _make_synthetic_msix(
+            x64_tpl,
+            arch="x64",
+            name=store_name,
+            publisher=store_pub,
+            version=store_ver,
+            extra_entries=[("AppxSignature.p7x", b"PKCX")],
+        )
+        expect_fail(
+            "case-41a-store-mode-stray-msix-signature",
+            lambda: verify_msix_archive(
+                signed_x64_store,
+                "41a-signed.msix",
+                arch="x64",
+                expected_version=store_ver,
+                expect_signed=False,
+                store_mode=True,
+                allow_test_identity=False,
+                run_live_smoke=False,
+            ),
+            "unexpected AppxSignature.p7x",
+        )
+        signed_bundle_store = _make_synthetic_bundle(
+            name=store_name,
+            publisher=store_pub,
+            version=store_ver,
+            packages=[
+                ("x64", store_ver, f"TotalDrop_{store_ver}_x64.msix", x64_ok),
+                ("arm64", store_ver, f"TotalDrop_{store_ver}_arm64.msix", arm64_ok),
+            ],
+            extra_entries=[("AppxSignature.p7x", b"PKCX")],
+        )
+        expect_fail(
+            "case-41b-store-mode-stray-bundle-signature",
+            lambda: verify_msixbundle_archive(
+                signed_bundle_store,
+                "41b-signed.msixbundle",
+                expected_version=store_ver,
+                expect_signed=False,
+                store_mode=True,
+                allow_test_identity=False,
+                run_live_smoke=False,
+            ),
+            "unexpected AppxSignature.p7x",
+        )
+
     print(
-        "self-test-bundle OK: 47/47 checks passed "
-        "(29/29 baseline + 18/18 hardened positive & negative bundle/msixupload/store-mode/PRI checks)."
+        "self-test-bundle OK: 50/50 checks passed "
+        "(29/29 baseline + 21/21 hardened positive & negative bundle/msixupload/store-mode/PRI checks)."
     )
     return 0
 
@@ -6616,6 +6736,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--arch", choices=("x64", "arm64"), default="x64")
     parser.add_argument("--expected-version", default=None)
+    parser.add_argument(
+        "--expected-app-version",
+        default=None,
+        help="Expected app_version returned by totaldrop_win_version_json() during live FFI smoke test.",
+    )
+    parser.add_argument(
+        "--expected-ffi-msix-version",
+        default=None,
+        help="Override expected msix_version returned by totaldrop_win_version_json() during live FFI smoke test.",
+    )
     parser.add_argument(
         "--expect-signed",
         action="store_true",
@@ -6665,6 +6795,8 @@ def main(argv: list[str] | None = None) -> int:
                 allow_test_identity=args.allow_test_identity,
                 pri_dump=args.pri_dump,
                 require_live_smoke=args.require_live_smoke,
+                expected_app_version=args.expected_app_version,
+                expected_ffi_msix_version=args.expected_ffi_msix_version,
             )
             cet_note = " + CET_COMPAT" if args.arch == "x64" else ""
             print(
@@ -6675,6 +6807,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"COM/Toast/Firewall manifest + Native AOT verified)."
             )
 
+        b_res: dict[str, object] | None = None
         if args.bundle is not None:
             b_res = verify_msixbundle_archive(
                 args.bundle,
@@ -6684,6 +6817,8 @@ def main(argv: list[str] | None = None) -> int:
                 store_mode=args.store_mode,
                 allow_test_identity=args.allow_test_identity,
                 require_live_smoke=args.require_live_smoke,
+                expected_app_version=args.expected_app_version,
+                expected_ffi_msix_version=args.expected_ffi_msix_version,
             )
             print(
                 f"msixbundle verify OK: {args.bundle.name} ({b_res['size_bytes']} bytes, "
@@ -6699,7 +6834,10 @@ def main(argv: list[str] | None = None) -> int:
                 store_mode=args.store_mode,
                 allow_test_identity=args.allow_test_identity,
                 expected_bundle_path=args.bundle,
+                verified_bundle_info=b_res,
                 require_live_smoke=args.require_live_smoke,
+                expected_app_version=args.expected_app_version,
+                expected_ffi_msix_version=args.expected_ffi_msix_version,
             )
             b_info = u_res["bundle_info"]
             print(

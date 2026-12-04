@@ -7,8 +7,14 @@
 # alone would not notice a source file without inline SPDX headers.
 set -eu
 cd "$(dirname "$0")/.."
-missing=$(git ls-files \
-    '*.rs' '*.cs' '*.cpp' '*.h' '*.idl' '*.rc' '*.ps1' '*.sh' '*.py' |
+files=$(git ls-files \
+    '*.rs' '*.cs' '*.cpp' '*.h' '*.idl' '*.rc' '*.ps1' '*.sh' '*.py' \
+    '*.yml' '*.yaml' '*.xaml' '*.csproj')
+if [ -z "$files" ]; then
+  echo "error: git ls-files returned no tracked source files" >&2
+  exit 1
+fi
+missing=$(printf '%s\n' "$files" |
   # REUSE-IgnoreStart (the patterns below are not this file's tags)
   while IFS= read -r f; do
     head -n 6 "$f" | grep -q 'SPDX-FileCopyrightText:' &&

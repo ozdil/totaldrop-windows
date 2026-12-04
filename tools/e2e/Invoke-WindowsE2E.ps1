@@ -625,10 +625,11 @@ try {
                 throw "PowerShell AST parse errors in build-x64.ps1: $($parseErrors -join '; ')"
             }
             if (-not $SkipBuild) {
+                $escapedBuildScript = $buildScript.Replace("'", "''")
                 $childCmd = @"
 `$ErrorActionPreference = 'Stop'
 `$env:RUSTFLAGS = '-C debuginfo=2'
-& '$buildScript' -SelfSignEphemeral
+& '$escapedBuildScript' -SelfSignEphemeral
 if (`$env:RUSTFLAGS -ne '-C debuginfo=2') {
     throw "Caller RUSTFLAGS not restored: got '`$(`$env:RUSTFLAGS)'"
 }
@@ -1013,7 +1014,8 @@ with zipfile.ZipFile(p, 'w') as zout:
                 param($node)
                 $node -is [System.Management.Automation.Language.IfStatementAst] -and
                     $node.Clauses.Count -gt 0 -and
-                    $node.Clauses[0].Item1.Extent.Text -match '\$SelfSignEphemeral'
+                    $node.Clauses[0].Item1.Extent.Text -match '\$SelfSignEphemeral' -and
+                    $node.Extent.Text -match 'New-SelfSignedCertificate'
             }, $true))
             if ($signIfMatches.Count -ne 1) {
                 throw "Expected exactly 1 if (`$SelfSignEphemeral) signing block in build-x64.ps1, found $($signIfMatches.Count)"
@@ -1035,8 +1037,9 @@ with zipfile.ZipFile(p, 'w') as zout:
             }
             if ($null -eq $tryAst.Finally -or
                 $tryAst.Finally.Extent.Text -notmatch 'Remove-Item' -or
-                $tryAst.Finally.Extent.Text -notmatch 'Cert:\\CurrentUser\\My\\') {
-                throw "build-x64.ps1 ephemeral signing finally block missing Cert:\CurrentUser\My\ Remove-Item cleanup"
+                $tryAst.Finally.Extent.Text -notmatch 'Cert:\\CurrentUser\\My\\' -or
+                $tryAst.Finally.Extent.Text -notmatch '-DeleteKey') {
+                throw "build-x64.ps1 ephemeral signing finally block missing Cert:\CurrentUser\My\ Remove-Item -DeleteKey cleanup"
             }
 
             $beforeThumbs = @(Get-ChildItem "Cert:\CurrentUser\My" | Where-Object { $_.Subject -eq "CN=TotalDrop" } | Select-Object -ExpandProperty Thumbprint)
@@ -1106,6 +1109,10 @@ with zipfile.ZipFile(p, 'w') as zout:
 
         # T3-14: Headless native C ABI DLL LoadLibraryW/GetProcAddress smoke
         Invoke-E2ETest "T3-14" {
+            [xml]$x64ManifestXml = Get-Content -LiteralPath (Join-Path $RepoRoot "target-x86_64\Package.x64.appxmanifest") -Raw
+            $expectedMsixVer = $x64ManifestXml.Package.Identity.Version
+            [xml]$csprojXml = Get-Content -LiteralPath (Join-Path $RepoRoot "ui-winui3-fluent2\TotalDrop.WinUI.csproj") -Raw
+            $expectedAppVer = ($csprojXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
             $smokePy = @"
 import ctypes, json, sys
 lib = ctypes.CDLL(sys.argv[1])
@@ -1116,9 +1123,9 @@ assert ptr
 raw = ctypes.cast(ptr, ctypes.c_char_p).value.decode('utf-8')
 lib.totaldrop_win_string_free(ptr)
 v = json.loads(raw)
-assert v['app_version'] == '0.1.0-beta.1' and v['core_version'] == '0.2.0-beta.5' and v['msix_version'] == '0.1.1.0', v
+assert v['app_version'] == sys.argv[2] and v['core_version'] == '0.2.0-beta.5' and v['msix_version'] == sys.argv[3], v
 "@
-            & $PythonExe -B -c $smokePy (Join-Path $UnpackedDir "totaldrop_windows_ffi.dll")
+            & $PythonExe -B -c $smokePy (Join-Path $UnpackedDir "totaldrop_windows_ffi.dll") $expectedAppVer $expectedMsixVer
             if ($LASTEXITCODE -ne 0) { throw "Headless ctypes.CDLL smoke test failed" }
             "Headless native C ABI loader invoked totaldrop_win_version_json and string_free cleanly"
         }
@@ -1662,7 +1669,7 @@ assert v['app_version'] == '0.1.0-beta.1' and v['core_version'] == '0.2.0-beta.5
             if ($LASTEXITCODE -ne 0) { throw "makeappx unpack failed on ARM64 MSIX" }
             & $PythonExe -B (Join-Path $RepoRoot "tools\e2e\verify_pe_hardening.py") --unpacked $Arm64Unpack --arch arm64 --milestone M4
             if ($LASTEXITCODE -ne 0) { throw "verify_pe_hardening.py failed on ARM64 MSIX" }
-            "ARM64 MSIX unpacked & PE32+ 0xAA64 hardening + 31 FFI / 3 COM exports verified"
+            "ARM64 MSIX unpacked & PE32+ 0xAA64 hardening + 31 FFI / 2 COM exports verified"
         }
 
         Invoke-E2ETest "T2-F22-03" {

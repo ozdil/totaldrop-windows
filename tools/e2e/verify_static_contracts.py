@@ -747,8 +747,9 @@ def check_rust_safety_isolation(root: Path) -> None:
         crate_types = c_toml.get("lib", {}).get("crate-type", [])
         if set(crate_types) != {"cdylib", "rlib"}:
             raise ValueError(f"{crate_name} crate-type must be ['cdylib', 'rlib'], got {crate_types}")
-        if c_toml.get("package", {}).get("license") != "MIT OR Apache-2.0":
-            raise ValueError(f"{crate_name} license must be MIT OR Apache-2.0")
+        expected_license = "GPL-3.0-or-later" if crate_name == "totaldrop-explorer-ext" else "MIT OR Apache-2.0"
+        if c_toml.get("package", {}).get("license") != expected_license:
+            raise ValueError(f"{crate_name} license must be {expected_license}")
         if c_toml.get("lints", {}).get("rust", {}).get("unsafe_op_in_unsafe_fn") != "deny":
             raise ValueError(f"{crate_name} missing unsafe_op_in_unsafe_fn = 'deny'")
         if c_toml.get("lints", {}).get("clippy", {}).get("undocumented_unsafe_blocks") != "deny":
@@ -1627,6 +1628,16 @@ def check_versions_quad_and_clsid(root: Path) -> None:
         _validate_msix_quad(m.group(1), rel)
         versions_found[rel] = m.group(1)
 
+    csproj_rel = "ui-winui3-fluent2/TotalDrop.WinUI.csproj"
+    csproj_root = ET.fromstring((root / csproj_rel).read_text(encoding="utf-8"))
+    for csproj_tag in ("AssemblyVersion", "FileVersion"):
+        elems = csproj_root.findall(f".//{csproj_tag}")
+        if len(elems) != 1 or not (elems[0].text or "").strip():
+            raise ValueError(f"{csproj_rel}: missing <{csproj_tag}>")
+        cs_ver = (elems[0].text or "").strip()
+        _validate_msix_quad(cs_ver, f"{csproj_rel} <{csproj_tag}>")
+        versions_found[f"{csproj_rel}:<{csproj_tag}>"] = cs_ver
+
     ffi_lib_rel = "crates/totaldrop-windows-ffi/src/lib.rs"
     ffi_lib_text = (root / ffi_lib_rel).read_text(encoding="utf-8")
     m_ffi_ver = re.search(r'\bpub\s+const\s+MSIX_VERSION\s*:\s*&str\s*=\s*"([^"]+)"\s*;', ffi_lib_text)
@@ -1635,14 +1646,17 @@ def check_versions_quad_and_clsid(root: Path) -> None:
     _validate_msix_quad(m_ffi_ver.group(1), f"{ffi_lib_rel} MSIX_VERSION")
     versions_found[ffi_lib_rel] = m_ffi_ver.group(1)
 
+    cv_path = root / "tools" / "check-versions.py"
+    if cv_path.is_file():
+        m_cv = re.search(r'^MSIX_VERSION\s*=\s*"([^"]+)"', cv_path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        if m_cv:
+            _validate_msix_quad(m_cv.group(1), "tools/check-versions.py MSIX_VERSION")
+            versions_found["tools/check-versions.py"] = m_cv.group(1)
+
     unique_msix_versions = set(versions_found.values())
     if len(unique_msix_versions) != 1:
         raise ValueError(f"MSIX version mismatch across manifests/scripts/FFI: {versions_found}")
-    unified_msix_ver = next(iter(unique_msix_versions))
-    if unified_msix_ver != "0.1.1.0":
-        raise ValueError(
-            f"unified MSIX quad version {unified_msix_ver!r} != expected '0.1.1.0': {versions_found}"
-        )
+    _unified_msix_ver = next(iter(unique_msix_versions))
 
     # Core crate version isolation (0.2.0-beta.5) vs Windows FFI app SemVer (0.1.0-beta.1)
     root_toml = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -2702,6 +2716,8 @@ def check_m4_release_and_arm64_workflows(root: Path) -> None:
     preflight = rel_jobs["preflight"]
     if "git merge-base --is-ancestor" not in preflight or "origin/main" not in preflight:
         raise ValueError("windows-release.yml preflight missing 'git merge-base --is-ancestor ... origin/main' guard")
+    if 'refs/tags/*' not in preflight:
+        raise ValueError("windows-release.yml preflight missing workflow_dispatch refs/tags/* rejection guard")
     if "tools/check-versions.py --store --require-store-identity" not in preflight:
         raise ValueError("windows-release.yml preflight missing Store identity/version check")
 
@@ -2715,6 +2731,10 @@ def check_m4_release_and_arm64_workflows(root: Path) -> None:
         raise ValueError("windows-release.yml bundle-and-attest missing job-scoped id-token: write & attestations: write")
     if not re.search(r"actions/attest-build-provenance@[0-9a-f]{40}", bundle_job):
         raise ValueError("windows-release.yml bundle-and-attest missing SHA-pinned actions/attest-build-provenance")
+    if "github.event_name == 'push'" not in bundle_job or "allow_test_identity == 'false'" not in bundle_job:
+        raise ValueError(
+            "windows-release.yml bundle-and-attest must gate Sigstore attestation on push tag events with allow_test_identity == 'false'"
+        )
     if "SHA256SUMS" not in bundle_job or ".msixupload" not in bundle_job or "dist/store/" not in bundle_job:
         raise ValueError("windows-release.yml bundle-and-attest missing SHA256SUMS / .msixupload / dist/store/ upload")
     if "if-no-files-found: error" not in bundle_job:
@@ -3416,7 +3436,7 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
 
     def t1_f07_02() -> str:
         check_versions_quad_and_clsid(root)
-        return "all 5 manifest/script sources + FFI version aligned at 0.1.1.0 (Revision == 0)"
+        return "all manifest/script/csproj/check-versions sources + FFI version aligned (Revision == 0)"
 
     def t1_f07_03() -> str:
         check_versions_quad_and_clsid(root)
@@ -3498,7 +3518,10 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
             clone = Path(tmp) / "repo"
             _clone_temp_git_repo(root, clone)
             man = clone / "target-x86_64" / "Package.x64.appxmanifest"
-            man.write_text(man.read_text(encoding="utf-8").replace('Version="0.1.1.0"', 'Version="0.1.1.1"', 1), encoding="utf-8")
+            man.write_text(
+                re.sub(r'(<Identity\b[^>]*?Version=")[^"]+(")', r"\g<1>0.1.1.1\g<2>", man.read_text(encoding="utf-8"), count=1),
+                encoding="utf-8",
+            )
             _expect_fail_proc(_run_check_versions(clone), "T2-F07-02(check-versions)", ("Package.x64.appxmanifest", "0.1.1.1"))
             _expect_fail_proc(_run_self_on(clone, "M1"), "T2-F07-02(static)", ("Revision == 0",))
         return "non-zero Revision 0.1.1.1 caught by both check-versions.py and Revision == 0 oracle"
@@ -3515,7 +3538,15 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
                 clone = t / tag
                 _clone_temp_git_repo(root, clone)
                 man = clone / "target-x86_64" / "Package.x64.appxmanifest"
-                man.write_text(man.read_text(encoding="utf-8").replace('Version="0.1.1.0"', f'Version="{bad_ver}"', 1), encoding="utf-8")
+                man.write_text(
+                    re.sub(
+                        r'(<Identity\b[^>]*?Version=")[^"]+(")',
+                        lambda m, bv=bad_ver: f"{m.group(1)}{bv}{m.group(2)}",
+                        man.read_text(encoding="utf-8"),
+                        count=1,
+                    ),
+                    encoding="utf-8",
+                )
                 _expect_fail_proc(_run_check_versions(clone), f"T2-F07-03({tag},cv)", ("Package.x64.appxmanifest",))
                 _expect_fail_proc(_run_self_on(clone, "M1"), f"T2-F07-03({tag},static)", (token,))
         return "uint16 overflow, 3-part, leading-zero (01.0.1.0), and non-ASCII digit quads caught by both tools"
@@ -3525,8 +3556,11 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
             clone = Path(tmp) / "repo"
             _clone_temp_git_repo(root, clone)
             man = clone / "target-arm64" / "Package.arm64.appxmanifest"
-            man.write_text(man.read_text(encoding="utf-8").replace('Version="0.1.1.0"', 'Version="0.1.2.0"', 1), encoding="utf-8")
-            _expect_fail_proc(_run_check_versions(clone), "T2-F07-04", ("Package.arm64.appxmanifest", "0.1.2.0"))
+            man.write_text(
+                re.sub(r'(<Identity\b[^>]*?Version=")[^"]+(")', r"\g<1>99.98.97.0\g<2>", man.read_text(encoding="utf-8"), count=1),
+                encoding="utf-8",
+            )
+            _expect_fail_proc(_run_check_versions(clone), "T2-F07-04", ("Package.arm64.appxmanifest", "99.98.97.0"))
         return "cross-arch x64!=arm64 manifest version drift caught"
 
     def t2_f07_05() -> str:

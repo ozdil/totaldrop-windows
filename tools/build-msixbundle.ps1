@@ -182,8 +182,32 @@ function Assert-AppxSymArchive {
                 if (-not $lower.EndsWith(".pdb")) {
                     throw "$Label contains non-PDB entry '$name'."
                 }
-                if ($entry.Length -le 0) {
-                    throw "$Label contains empty PDB entry '$name'."
+                if ($entry.Length -lt 32) {
+                    throw "$Label contains empty or truncated PDB entry '$name' ($($entry.Length) bytes)."
+                }
+                $pdbMagic = [System.Text.Encoding]::ASCII.GetBytes("Microsoft C/C++ MSF 7.00`r`n" + [char]0x1A + "DS" + [char]0 + [char]0 + [char]0)
+                $pdbHdr = [byte[]]::new($pdbMagic.Length)
+                $entryStream = $entry.Open()
+                try {
+                    $offset = 0
+                    while ($offset -lt $pdbHdr.Length) {
+                        $chunk = $entryStream.Read($pdbHdr, $offset, $pdbHdr.Length - $offset)
+                        if ($chunk -le 0) {
+                            break
+                        }
+                        $offset += $chunk
+                    }
+                    if ($offset -lt $pdbHdr.Length) {
+                        throw "$Label contains truncated PDB entry '$name'."
+                    }
+                    for ($i = 0; $i -lt $pdbMagic.Length; $i++) {
+                        if ($pdbHdr[$i] -ne $pdbMagic[$i]) {
+                            throw "$Label contains PDB entry '$name' without valid Microsoft MSF 7.00 magic header."
+                        }
+                    }
+                }
+                finally {
+                    $entryStream.Dispose()
                 }
                 $pdbCount++
             }
