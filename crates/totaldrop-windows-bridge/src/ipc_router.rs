@@ -182,22 +182,14 @@ impl IpcFrameDecoder {
         Ok(())
     }
 
-    /// Feeds raw bytes read from the Named Pipe into the decoder, returning zero
-    /// or more validated [`ActivationEnvelope`] frames in arrival order.
-    ///
-    /// # Errors
-    ///
-    /// - [`ActivationError::EnvelopeTooLarge`] immediately upon completing a
-    ///   4-byte header whose declared length exceeds [`MAX_IPC_FRAME_BYTES`],
-    ///   without allocating heap memory.
-    /// - [`ActivationError::MalformedIpcFrame`] on a zero-length frame header.
-    /// - Any [`ActivationError`] returned by
-    ///   [`ActivationEnvelope::from_json_bytes`] when a completed frame fails
-    ///   JSON parsing, schema version checks, or path/URI validation.
-    pub fn push_bytes(
+    /// Feeds an arbitrary byte slice read from the Named Pipe into the decoder,
+    /// returning every complete [`ActivationEnvelope`] decoded **and** any
+    /// trailing [`ActivationError`] without discarding earlier valid envelopes
+    /// from the same coalesced read buffer.
+    pub fn push_bytes_partial(
         &mut self,
         mut chunk: &[u8],
-    ) -> Result<Vec<ActivationEnvelope>, ActivationError> {
+    ) -> (Vec<ActivationEnvelope>, Option<ActivationError>) {
         let mut completed = Vec::new();
 
         while !chunk.is_empty() {
@@ -206,7 +198,7 @@ impl IpcFrameDecoder {
                 let take = remaining.min(chunk.len());
                 let Some((part, rest)) = chunk.split_at_checked(take) else {
                     self.reset();
-                    return Err(ActivationError::MalformedIpcFrame);
+                    return (completed, Some(ActivationError::MalformedIpcFrame));
                 };
                 self.payload_buf.extend_from_slice(part);
                 chunk = rest;
@@ -226,7 +218,7 @@ impl IpcFrameDecoder {
                         Ok(envelope) => completed.push(envelope),
                         Err(err) => {
                             self.payload_buf.shrink_to_fit();
-                            return Err(err);
+                            return (completed, Some(err));
                         }
                     }
                 }
@@ -239,7 +231,7 @@ impl IpcFrameDecoder {
                     self.header_buf.get_mut(self.header_filled..end),
                 ) else {
                     self.reset();
-                    return Err(ActivationError::MalformedIpcFrame);
+                    return (completed, Some(ActivationError::MalformedIpcFrame));
                 };
                 dest.copy_from_slice(part);
                 self.header_filled = end;
@@ -249,28 +241,50 @@ impl IpcFrameDecoder {
                     break;
                 }
 
-                let declared_len =
-                    usize::try_from(u32::from_le_bytes(self.header_buf)).map_err(|_| {
-                        self.reset();
-                        ActivationError::MalformedIpcFrame
-                    })?;
+                let Ok(declared_len) = usize::try_from(u32::from_le_bytes(self.header_buf)) else {
+                    self.reset();
+                    return (completed, Some(ActivationError::MalformedIpcFrame));
+                };
 
                 if declared_len > MAX_IPC_FRAME_BYTES {
                     self.reset();
-                    return Err(ActivationError::EnvelopeTooLarge {
-                        byte_len: declared_len,
-                    });
+                    return (
+                        completed,
+                        Some(ActivationError::EnvelopeTooLarge {
+                            byte_len: declared_len,
+                        }),
+                    );
                 }
                 if declared_len == 0 {
                     self.reset();
-                    return Err(ActivationError::MalformedIpcFrame);
+                    return (completed, Some(ActivationError::MalformedIpcFrame));
                 }
 
                 self.expected_payload_len = Some(declared_len);
             }
         }
 
-        Ok(completed)
+        (completed, None)
+    }
+
+    /// Feeds raw bytes read from the Named Pipe into the decoder, returning zero
+    /// or more validated [`ActivationEnvelope`] frames in arrival order.
+    ///
+    /// # Errors
+    ///
+    /// - [`ActivationError::EnvelopeTooLarge`] immediately upon completing a
+    ///   4-byte header whose declared length exceeds [`MAX_IPC_FRAME_BYTES`],
+    ///   without allocating heap memory.
+    /// - [`ActivationError::MalformedIpcFrame`] on a zero-length frame header.
+    /// - Any [`ActivationError`] returned by
+    ///   [`ActivationEnvelope::from_json_bytes`] when a completed frame fails
+    ///   JSON parsing, schema version checks, or path/URI validation.
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<Vec<ActivationEnvelope>, ActivationError> {
+        let (completed, err) = self.push_bytes_partial(chunk);
+        match err {
+            None => Ok(completed),
+            Some(e) => Err(e),
+        }
     }
 }
 
@@ -343,7 +357,7 @@ pub enum WinUiBridgeMessage {
     /// (`ADR 0019`).
     TransferFailed(LocalizedTransferError),
     /// TotalDrop `Kose` brand mark motion and theme color snapshot gated by
-    /// `UISettings.AnimationsEnabled` (`ADR 0016`, `docs/tasarim.md`).
+    /// `UISettings.AnimationsEnabled` (`ADR 0016`, `totaldrop-core/docs/design.md`).
     MarkAnimationState {
         /// Whether the 3.2-second 4-quarter rotation animation should run.
         animate: bool,
@@ -661,6 +675,11 @@ impl WinUiWindowRouter {
     /// [`IpcFrameDecoder`] and routes every completed [`ActivationEnvelope`] in
     /// order.
     ///
+    /// When a coalesced read buffer contains valid frames followed by a
+    /// malformed/oversized trailing frame, every preceding valid envelope is
+    /// still routed into the outbox before the trailing [`ActivationError`] is
+    /// returned.
+    ///
     /// # Errors
     ///
     /// Returns [`ActivationError`] if the stream contains an oversized header
@@ -669,10 +688,13 @@ impl WinUiWindowRouter {
         &mut self,
         chunk: &[u8],
     ) -> Result<Vec<RouterDecision>, ActivationError> {
-        let envelopes = self.decoder.push_bytes(chunk)?;
+        let (envelopes, trailing_err) = self.decoder.push_bytes_partial(chunk);
         let mut decisions = Vec::with_capacity(envelopes.len());
         for envelope in envelopes {
             decisions.push(self.route_envelope(envelope));
+        }
+        if let Some(err) = trailing_err {
+            return Err(err);
         }
         Ok(decisions)
     }

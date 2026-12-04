@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles `resources/explorer_ext.rc` (embedding `TotalDrop.ico` as Win32
 //! icon resource ID `101`) into `totaldrop_explorer_ext.dll` when targeting
@@ -13,6 +13,9 @@ use std::process::{Command, ExitCode};
 fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=resources/explorer_ext.rc");
     println!("cargo::rerun-if-changed=../../ui-winui3-fluent2/Assets/TotalDrop.ico");
+    println!("cargo::rerun-if-env-changed=WindowsSdkDir");
+    println!("cargo::rerun-if-env-changed=WindowsSDKVersion");
+    println!("cargo::rerun-if-env-changed=NUGET_PACKAGES");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return ExitCode::SUCCESS;
