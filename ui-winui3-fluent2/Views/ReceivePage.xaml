@@ -314,6 +314,7 @@
                                 x:Name="AcceptOfferButton"
                                 Grid.Column="0"
                                 Style="{StaticResource AccentButtonStyle}"
+                                IsEnabled="{x:Bind ViewModel.CanRespondToOffer, Mode=OneWay}"
                                 Click="OnAcceptClick"
                                 AutomationProperties.Name="{x:Bind ViewModel.Strings.ReceiveAccept, Mode=OneWay}">
                                 <TextBlock
@@ -324,6 +325,7 @@
                             <Button
                                 x:Name="DeclineOfferButton"
                                 Grid.Column="1"
+                                IsEnabled="{x:Bind ViewModel.CanRespondToOffer, Mode=OneWay}"
                                 Click="OnDeclineClick"
                                 AutomationProperties.Name="{x:Bind ViewModel.Strings.ReceiveDecline, Mode=OneWay}">
                                 <TextBlock

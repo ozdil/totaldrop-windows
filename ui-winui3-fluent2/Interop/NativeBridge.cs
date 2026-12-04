@@ -458,22 +458,16 @@ public static partial class NativeBridge
     {
         if (OperatingSystem.IsWindows())
         {
+            nint pathPtr = 0;
             try
             {
-                int hr = SHGetKnownFolderPath(in FolderIdDownloads, 0, 0, out nint pathPtr);
+                int hr = SHGetKnownFolderPath(in FolderIdDownloads, 0, 0, out pathPtr);
                 if (hr == 0 && pathPtr != 0)
                 {
-                    try
+                    string? downloads = Marshal.PtrToStringUni(pathPtr);
+                    if (!string.IsNullOrWhiteSpace(downloads))
                     {
-                        string? downloads = Marshal.PtrToStringUni(pathPtr);
-                        if (!string.IsNullOrWhiteSpace(downloads))
-                        {
-                            return Path.Combine(downloads, "TotalDrop");
-                        }
-                    }
-                    finally
-                    {
-                        CoTaskMemFree(pathPtr);
+                        return Path.Combine(downloads, "TotalDrop");
                     }
                 }
             }
@@ -484,6 +478,13 @@ public static partial class NativeBridge
             catch (EntryPointNotFoundException)
             {
                 // Fall back to UserProfile\Downloads below.
+            }
+            finally
+            {
+                if (pathPtr != 0)
+                {
+                    CoTaskMemFree(pathPtr);
+                }
             }
         }
 
@@ -1012,12 +1013,13 @@ public static partial class NativeBridge
 
     public static SanitizedPeerTextDto? TrySanitizeText(string raw)
     {
-        if (ContainsNul(raw))
-        {
-            return null;
-        }
+        string input = raw ?? string.Empty;
+        bool hasNul = ContainsNul(input);
+        string safeInput = hasNul
+            ? input.Replace("\0", "<U+0000>", StringComparison.Ordinal)
+            : input;
 
-        string? json = TakeJsonString(SanitizeTextJson(raw ?? string.Empty));
+        string? json = TakeJsonString(SanitizeTextJson(safeInput));
         if (string.IsNullOrEmpty(json) || TryExtractError(json, out _))
         {
             return null;
@@ -1025,7 +1027,13 @@ public static partial class NativeBridge
 
         try
         {
-            return JsonSerializer.Deserialize(json, TotalDropJsonContext.Default.SanitizedPeerTextDto);
+            SanitizedPeerTextDto? dto = JsonSerializer.Deserialize(json, TotalDropJsonContext.Default.SanitizedPeerTextDto);
+            if (dto is not null && hasNul && !dto.HasHiddenControls)
+            {
+                return dto with { HasHiddenControls = true };
+            }
+
+            return dto;
         }
         catch (JsonException)
         {

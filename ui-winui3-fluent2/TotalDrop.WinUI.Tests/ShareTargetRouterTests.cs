@@ -125,4 +125,21 @@ public sealed class ShareTargetRouterTests
             _ = NativeBridge.TryDestroyRouter(routerId);
         }
     }
+
+    [Fact]
+    public void NativeBridge_TrySanitizeText_HandlesEmbeddedNulAndPreservesTruncation()
+    {
+        SanitizedPeerTextDto? shortNul = NativeBridge.TrySanitizeText("hello\0world");
+        Assert.NotNull(shortNul);
+        Assert.True(shortNul.HasHiddenControls);
+        Assert.False(shortNul.Shortened);
+        Assert.Contains("<U+0000>", shortNul.DisplayText, StringComparison.Ordinal);
+
+        string longWithNul = new string('a', NativeBridge.MaxShownTextChars + 512) + "\0tail";
+        SanitizedPeerTextDto? longResult = NativeBridge.TrySanitizeText(longWithNul);
+        Assert.NotNull(longResult);
+        Assert.True(longResult.HasHiddenControls);
+        Assert.True(longResult.Shortened);
+        Assert.True(longResult.DisplayText.Length <= NativeBridge.MaxShownTextChars + 1);
+    }
 }

@@ -1344,7 +1344,7 @@ public sealed partial class SendViewModel : ObservableViewModel
                 }
 
                 FormattedProgressBytes = !string.IsNullOrEmpty(ev.FormattedDone) && !string.IsNullOrEmpty(ev.FormattedTotal)
-                    ? $"{ev.FormattedDone} / {ev.FormattedTotal}"
+                    ? $"\u2068{ev.FormattedDone}\u2069 / \u2068{ev.FormattedTotal}\u2069"
                     : string.Empty;
                 StatusCaption = Strings.SendSending;
                 Phase = SendPhase.Transferring;
@@ -1493,6 +1493,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
     private string _errorCauseDetail = string.Empty;
     private string _errorTechnicalEnglish = string.Empty;
     private bool _showErrorDetails;
+    private bool _offerActionPending;
 
     public ReceiveViewModel(UiStringsViewModel? strings = null, SettingsStore? settings = null)
         : this(strings, settings, resolveDownloadsFolder: true)
@@ -1788,6 +1789,20 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
         }
     }
 
+    public bool OfferActionPending
+    {
+        get => _offerActionPending;
+        set
+        {
+            if (SetField(ref _offerActionPending, value))
+            {
+                NotifyChanged(nameof(CanRespondToOffer));
+            }
+        }
+    }
+
+    public bool CanRespondToOffer => _phase == ReceivePhase.Offer && !_offerActionPending;
+
     public bool CanConnect => _phase == ReceivePhase.Idle && !string.IsNullOrWhiteSpace(_codeInput);
 
     public bool IsTransferRunning =>
@@ -1841,6 +1856,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
     {
         ConnectingCode = displayEnglishCode;
         ValidationMessage = string.Empty;
+        OfferActionPending = false;
         OfferFiles.Clear();
         OfferTitle = string.Empty;
         OfferSummary = string.Empty;
@@ -1868,6 +1884,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
 
     public void BeginTransferring()
     {
+        OfferActionPending = false;
         DoneBytes = 0;
         WholePercent = 0;
         RegionalPercentText = Strings.FormatPercent(0, 0).Formatted;
@@ -1880,6 +1897,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
         switch (ev.Event)
         {
             case "offer_ready":
+                OfferActionPending = false;
                 IsTextOffer = ev.IsText == true;
                 DoneBytes = 0;
                 TotalBytes = ev.TotalBytes ?? 0;
@@ -1944,12 +1962,13 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
                 }
 
                 FormattedProgressBytes = !string.IsNullOrEmpty(ev.FormattedDone) && !string.IsNullOrEmpty(ev.FormattedTotal)
-                    ? $"{ev.FormattedDone} / {ev.FormattedTotal}"
+                    ? $"\u2068{ev.FormattedDone}\u2069 / \u2068{ev.FormattedTotal}\u2069"
                     : string.Empty;
                 Phase = ReceivePhase.Transferring;
                 break;
 
             case "done":
+                OfferActionPending = false;
                 WholePercent = 100;
                 RegionalPercentText = Strings.FormatPercent(1, 1).Formatted;
                 bool isTextReceive = ev.IsText == true;
@@ -1972,7 +1991,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
                     SavedToFolder = ev.SavedTo ?? DestinationFolder;
                     string savedLine = Strings.FormatMessage(
                         "receiveSaveTo",
-                        MessageArg.FromText("folder", SavedToFolder));
+                        MessageArg.FromText("folder", Strings.SanitizeFilename(SavedToFolder)));
                     ulong failedCount = ev.FilesFailed ?? 0;
                     if (failedCount > 0)
                     {
@@ -1999,6 +2018,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
                 break;
 
             case "declined":
+                OfferActionPending = false;
                 IsTextOffer = ev.IsText == true;
                 ResultTitle = string.IsNullOrEmpty(ev.Summary)
                     ? (_isTextOffer ? Strings.ReceiveTextDeclined : Strings.ReceiveDeclined)
@@ -2014,6 +2034,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
                 break;
 
             case "failed":
+                OfferActionPending = false;
                 ErrorSummary = string.IsNullOrEmpty(ev.Summary) ? Strings.ErrorOther : ev.Summary;
                 ErrorCauseDetail = ev.CauseDetail ?? string.Empty;
                 ErrorTechnicalEnglish = ev.TechnicalEnglish ?? string.Empty;
@@ -2039,6 +2060,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
 
         ConnectingCode = string.Empty;
         ValidationMessage = string.Empty;
+        OfferActionPending = false;
         IsTextOffer = false;
         OfferTitle = string.Empty;
         OfferSummary = string.Empty;
@@ -2069,6 +2091,7 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
     private void NotifyPhaseProperties()
     {
         NotifyChanged(nameof(CanConnect));
+        NotifyChanged(nameof(CanRespondToOffer));
         NotifyChanged(nameof(IsTransferRunning));
         NotifyChanged(nameof(IsReceivedTextVisible));
         NotifyChanged(nameof(IdleVisibility));

@@ -170,11 +170,9 @@ public sealed partial class SettingsPage : Page
 
         if (XamlRoot is null)
         {
-            if (!ViewModel.TrySetPrivacyMode(true))
-            {
-                SyncPrivacyToggleFromViewModel();
-            }
-
+            // Fail closed: never persist Privacy Mode without showing the required
+            // confirmation dialog.
+            SyncPrivacyToggleFromViewModel();
             return;
         }
 

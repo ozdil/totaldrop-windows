@@ -463,4 +463,41 @@ public sealed class NotificationPlannerTests
         Assert.Equal(enLoc.ErrorOther, fallbackErrorOther.Body);
         Assert.DoesNotContain("{folder}", fallbackErrorOther.XmlPayload, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AllFilesFailed_EmitsFailureCountInsteadOfFalseSuccessMessage()
+    {
+        RustBackedNotificationLocalizer enLoc = new("en-US", "en-US");
+        string expectedFailBody = enLoc.FormatMessage("sendSomeFailed", MessageArg.FromCount("count", 2));
+        Assert.False(string.IsNullOrWhiteSpace(expectedFailBody));
+
+        PlannedToastNotification? sendAllFailed = NotificationPlanner.TryPlan(
+            new NotificationEventInput(
+                TransferRole.Send,
+                TransferLifecycleStage.Done,
+                WindowActive: false,
+                IsText: false,
+                FilesOk: 0,
+                FilesFailed: 2),
+            enLoc);
+        Assert.NotNull(sendAllFailed);
+        Assert.Equal(expectedFailBody, sendAllFailed.Body);
+        Assert.NotEqual(enLoc.FormatMessage("sendDoneBody", MessageArg.FromCount("count", 0)), sendAllFailed.Body);
+        _ = ParseAndAssertToastStructure(sendAllFailed.XmlPayload);
+
+        PlannedToastNotification? recvAllFailed = NotificationPlanner.TryPlan(
+            new NotificationEventInput(
+                TransferRole.Receive,
+                TransferLifecycleStage.Done,
+                WindowActive: false,
+                IsText: false,
+                FilesOk: 0,
+                FilesFailed: 2,
+                SavedToFolder: @"C:\Users\demo\Downloads"),
+            enLoc);
+        Assert.NotNull(recvAllFailed);
+        Assert.Equal(expectedFailBody, recvAllFailed.Body);
+        Assert.NotEqual(enLoc.ReceiveDone, recvAllFailed.Body);
+        _ = ParseAndAssertToastStructure(recvAllFailed.XmlPayload);
+    }
 }

@@ -28,6 +28,7 @@ public sealed partial class ReceivePage : Page
 {
     private readonly UISettings _uiSettings = new();
     private bool _koseAnimating;
+    private bool _isPickerOpen;
     private ContentDialog? _activeCancelDialog;
 
     public ReceiveViewModel ViewModel { get; private set; } = ReceiveViewModel.CreateDesignPlaceholder();
@@ -220,6 +221,11 @@ public sealed partial class ReceivePage : Page
 
     private async void OnPasteClick(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.Phase != ReceivePhase.Idle)
+        {
+            return;
+        }
+
         string pasted;
         try
         {
@@ -234,6 +240,11 @@ public sealed partial class ReceivePage : Page
         catch (Exception)
         {
             // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN) or WinRT clipboard failures.
+            return;
+        }
+
+        if (ViewModel.Phase != ReceivePhase.Idle)
+        {
             return;
         }
 
@@ -327,39 +338,47 @@ public sealed partial class ReceivePage : Page
 
     private async void OnChooseDestinationClick(object sender, RoutedEventArgs e)
     {
-        FolderPicker picker = new();
-        picker.FileTypeFilter.Add("*");
-        if (XamlRoot?.ContentIslandEnvironment is not null)
+        if (_isPickerOpen || ViewModel.Phase != ReceivePhase.Offer)
         {
-            nint hwnd = Win32Interop.GetWindowFromWindowId(XamlRoot.ContentIslandEnvironment.AppWindowId);
-            InitializeWithWindow.Initialize(picker, hwnd);
+            return;
         }
 
-        StorageFolder? folder;
+        _isPickerOpen = true;
         try
         {
-            folder = await picker.PickSingleFolderAsync();
+            FolderPicker picker = new();
+            picker.FileTypeFilter.Add("*");
+            if (XamlRoot?.ContentIslandEnvironment is not null)
+            {
+                nint hwnd = Win32Interop.GetWindowFromWindowId(XamlRoot.ContentIslandEnvironment.AppWindowId);
+                InitializeWithWindow.Initialize(picker, hwnd);
+            }
+
+            StorageFolder? folder = await picker.PickSingleFolderAsync();
+            if (ViewModel.Phase == ReceivePhase.Offer && folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
+            {
+                ViewModel.DestinationFolder = folder.Path;
+            }
         }
         catch (Exception)
         {
             // Ignore transient WinRT folder picker failures.
-            return;
         }
-
-        if (folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
+        finally
         {
-            ViewModel.DestinationFolder = folder.Path;
+            _isPickerOpen = false;
         }
     }
 
     private void OnAcceptClick(object sender, RoutedEventArgs e)
     {
         ulong sid = ViewModel.ActiveSessionId;
-        if (sid == 0 || ViewModel.Phase != ReceivePhase.Offer)
+        if (sid == 0 || !ViewModel.CanRespondToOffer)
         {
             return;
         }
 
+        ViewModel.OfferActionPending = true;
         try
         {
             int status = ViewModel.IsTextOffer
@@ -393,11 +412,12 @@ public sealed partial class ReceivePage : Page
     private void OnDeclineClick(object sender, RoutedEventArgs e)
     {
         ulong sid = ViewModel.ActiveSessionId;
-        if (sid == 0 || ViewModel.Phase != ReceivePhase.Offer)
+        if (sid == 0 || !ViewModel.CanRespondToOffer)
         {
             return;
         }
 
+        ViewModel.OfferActionPending = true;
         try
         {
             int status = NativeBridge.ReceiveDecline(sid);
