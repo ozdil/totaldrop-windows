@@ -17,27 +17,35 @@ use totaldrop_windows_bridge::activation::{
 };
 use windows_sys::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, CloseHandle, E_FAIL, E_INVALIDARG,
-    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_PIPE_BUSY, GENERIC_WRITE,
-    GetLastError, HANDLE, HMODULE, INVALID_HANDLE_VALUE, S_FALSE, S_OK,
+    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
+    ERROR_SUCCESS, GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, HMODULE, INVALID_HANDLE_VALUE,
+    LocalFree, S_FALSE, S_OK, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::{
     GetThreadPreferredUILanguages, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
     MUI_MERGE_SYSTEM_FALLBACK, MUI_MERGE_USER_FALLBACK,
 };
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-    WriteFile,
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcessId, PROCESS_INFORMATION, STARTUPINFOW, Sleep,
+    CreateEventW, CreateProcessW, GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+    PROCESS_INFORMATION, STARTUPINFOW, Sleep, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{ECF_DEFAULT, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH};
 use windows_sys::core::{BOOL, GUID, HRESULT, IID_IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR};
@@ -340,11 +348,12 @@ static CLASS_FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
 
 impl TotalDropClassFactory {
     fn new_raw() -> *mut Self {
-        increment_module_ref();
-        Box::into_raw(Box::new(Self {
+        let raw = Box::into_raw(Box::new(Self {
             _vtbl: &CLASS_FACTORY_VTBL,
             ref_count: AtomicU32::new(1),
-        }))
+        }));
+        increment_module_ref();
+        raw
     }
 }
 
@@ -478,11 +487,12 @@ static EXPLORER_COMMAND_VTBL: IExplorerCommandVtbl = IExplorerCommandVtbl {
 
 impl TotalDropExplorerCommand {
     fn new_raw() -> *mut Self {
-        increment_module_ref();
-        Box::into_raw(Box::new(Self {
+        let raw = Box::into_raw(Box::new(Self {
             _vtbl: &EXPLORER_COMMAND_VTBL,
             ref_count: AtomicU32::new(1),
-        }))
+        }));
+        increment_module_ref();
+        raw
     }
 }
 
@@ -698,9 +708,10 @@ unsafe extern "system" fn cmd_invoke(
 
         let session_id = current_windows_session_id(pid);
         let pipe_path = session_named_pipe_path(session_id);
+        const WARM_PIPE_TIMEOUT: Duration = Duration::from_secs(2);
 
         // 1. Warm single-instance Named Pipe handoff first.
-        if try_send_ipc_frame_once(&pipe_path, &ipc_frame, true) {
+        if try_send_ipc_frame_once(&pipe_path, &ipc_frame, true, WARM_PIPE_TIMEOUT) {
             return S_OK;
         }
 
@@ -743,7 +754,11 @@ unsafe extern "system" fn cmd_invoke(
                 const COLD_START_PIPE_TIMEOUT: Duration = Duration::from_secs(5);
                 let started = Instant::now();
                 loop {
-                    if try_send_ipc_frame_once(&target_pipe, &planned_frame, true) {
+                    let remaining = COLD_START_PIPE_TIMEOUT.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return E_FAIL;
+                    }
+                    if try_send_ipc_frame_once(&target_pipe, &planned_frame, true, remaining) {
                         return S_OK;
                     }
                     if started.elapsed() >= COLD_START_PIPE_TIMEOUT {
@@ -773,10 +788,11 @@ unsafe extern "system" fn cmd_enum_sub_commands(
     pp_enum: *mut *mut c_void,
 ) -> HRESULT {
     guard_hresult(|| {
-        if !pp_enum.is_null() {
-            // SAFETY: Caller passed a valid writable `pp_enum` out-pointer.
-            unsafe { *pp_enum = ptr::null_mut() };
+        if pp_enum.is_null() {
+            return E_POINTER;
         }
+        // SAFETY: Caller passed a valid writable `pp_enum` out-pointer.
+        unsafe { *pp_enum = ptr::null_mut() };
         E_NOTIMPL
     })
 }
@@ -820,10 +836,11 @@ fn read_co_task_mem_wstr_and_free(pwstr: PWSTR) -> Option<String> {
     }
     // SAFETY: `pwstr` contains `len` valid `u16` code units prior to the NUL terminator.
     let slice = unsafe { std::slice::from_raw_parts(pwstr, len) };
-    let decoded = String::from_utf16_lossy(slice);
+    // Reject unpaired UTF-16 surrogates strictly rather than silently mutating to U+FFFD.
+    let decoded = String::from_utf16(slice).ok();
     // SAFETY: `pwstr` was allocated by COM (`IShellItem::GetDisplayName`) and must be freed once.
     unsafe { CoTaskMemFree(pwstr.cast()) };
-    Some(decoded)
+    decoded
 }
 
 fn query_mui_languages_with(
@@ -902,7 +919,7 @@ fn resolve_current_module_path() -> Option<String> {
         }
         if copied < capacity {
             let slice = buf.get(..copied)?;
-            return Some(String::from_utf16_lossy(slice));
+            return String::from_utf16(slice).ok();
         }
         if capacity >= MAX_CAP {
             return None;
@@ -979,19 +996,124 @@ fn current_windows_session_id(pid: u32) -> u32 {
     if ok != 0 { session_id } else { 0 }
 }
 
-fn try_send_ipc_frame_once(pipe_path: &str, frame: &[u8], retry_on_busy: bool) -> bool {
+struct LocalFreeGuard(HLOCAL);
+
+impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `GetSecurityInfo` and must be freed via `LocalFree`.
+            let _ = unsafe { LocalFree(self.0) };
+        }
+    }
+}
+
+fn query_token_info_aligned(token: HANDLE, class: i32) -> Option<Vec<u64>> {
+    let mut needed: u32 = 0;
+    // SAFETY: Querying required buffer length for `GetTokenInformation` with null output buffer.
+    let _ = unsafe { GetTokenInformation(token, class, ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 || needed > 65_536 {
+        return None;
+    }
+    let words = (needed as usize).div_ceil(8);
+    let mut buf = vec![0u64; words];
+    let byte_len = u32::try_from(buf.len().saturating_mul(8)).ok()?;
+    let mut returned: u32 = 0;
+    // SAFETY: `buf` is 8-byte aligned and has `byte_len` writable bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            class,
+            buf.as_mut_ptr().cast::<c_void>(),
+            byte_len,
+            &mut returned,
+        )
+    };
+    if ok != 0 { Some(buf) } else { None }
+}
+
+/// Verifies that the connected Named Pipe kernel object is owned by the
+/// current user's token SID (`TokenUser` or `TokenOwner`), defeating local
+/// multi-user pipe squatting in `\Device\NamedPipe\`.
+fn verify_pipe_server_owner(pipe_handle: HANDLE) -> bool {
+    let mut owner_sid: PSID = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `pipe_handle` was opened with `READ_CONTROL`; `GetSecurityInfo` writes
+    // `owner_sid` (pointing inside `sd`) and allocates `sd` freed by `LocalFreeGuard`.
+    let rc = unsafe {
+        GetSecurityInfo(
+            pipe_handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner_sid,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    let _sd_guard = LocalFreeGuard(sd);
+    if rc != ERROR_SUCCESS || owner_sid.is_null() {
+        return false;
+    }
+
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `OpenProcessToken` opens a query token.
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if opened == 0 || token.is_null() {
+        return false;
+    }
+    let _token_guard = HandleGuard(token);
+
+    if let Some(user_buf) = query_token_info_aligned(token, TokenUser)
+        && user_buf.len().saturating_mul(8) >= size_of::<TOKEN_USER>()
+    {
+        // SAFETY: `user_buf` is 8-byte aligned and initialized by `GetTokenInformation(TokenUser)`.
+        let user_sid = unsafe { (*user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        // SAFETY: Both `owner_sid` and `user_sid` are valid SID pointers backed by live buffers.
+        if !user_sid.is_null() && unsafe { EqualSid(owner_sid, user_sid) } != 0 {
+            return true;
+        }
+    }
+
+    if let Some(owner_buf) = query_token_info_aligned(token, TokenOwner)
+        && owner_buf.len().saturating_mul(8) >= size_of::<TOKEN_OWNER>()
+    {
+        // SAFETY: `owner_buf` is 8-byte aligned and initialized by `GetTokenInformation(TokenOwner)`.
+        let token_owner_sid = unsafe { (*owner_buf.as_ptr().cast::<TOKEN_OWNER>()).Owner };
+        // SAFETY: Both `owner_sid` and `token_owner_sid` are valid SID pointers backed by live buffers.
+        if !token_owner_sid.is_null() && unsafe { EqualSid(owner_sid, token_owner_sid) } != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn try_send_ipc_frame_once(
+    pipe_path: &str,
+    frame: &[u8],
+    retry_on_busy: bool,
+    timeout: Duration,
+) -> bool {
+    let started = Instant::now();
     let pipe_w = to_utf16_nul(pipe_path);
-    let flags = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+    let flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
 
     let mut handle = open_pipe_for_write(&pipe_w, flags);
     if handle == INVALID_HANDLE_VALUE && retry_on_busy {
         // SAFETY: `GetLastError` reads thread-local Win32 error state.
         let last_err = unsafe { GetLastError() };
         if last_err == ERROR_PIPE_BUSY {
-            // SAFETY: `pipe_w` is a NUL-terminated UTF-16 pipe name.
-            let waited = unsafe { WaitNamedPipeW(pipe_w.as_ptr(), 1000) };
-            if waited != 0 {
-                handle = open_pipe_for_write(&pipe_w, flags);
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let wait_ms = u32::try_from(remaining.as_millis())
+                .unwrap_or(u32::MAX)
+                .min(1000);
+            if wait_ms > 0 {
+                // SAFETY: `pipe_w` is a NUL-terminated UTF-16 pipe name.
+                let waited = unsafe { WaitNamedPipeW(pipe_w.as_ptr(), wait_ms) };
+                if waited != 0 {
+                    handle = open_pipe_for_write(&pipe_w, flags);
+                }
             }
         }
     }
@@ -1000,40 +1122,82 @@ fn try_send_ipc_frame_once(pipe_path: &str, frame: &[u8], retry_on_busy: bool) -
     }
 
     let _guard = HandleGuard(handle);
+    if !verify_pipe_server_owner(handle) {
+        return false;
+    }
+
+    // SAFETY: Creates an unnamed manual-reset Win32 event owned by `_event_guard`.
+    let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    if event.is_null() {
+        return false;
+    }
+    let _event_guard = HandleGuard(event);
+
     let mut offset: usize = 0;
     while offset < frame.len() {
         let Some(remaining) = frame.get(offset..) else {
             break;
         };
+        let remaining_time = timeout.saturating_sub(started.elapsed());
+        let wait_ms = u32::try_from(remaining_time.as_millis()).unwrap_or(u32::MAX);
+        if wait_ms == 0 {
+            return false;
+        }
         let to_write = u32::try_from(remaining.len()).unwrap_or(u32::MAX);
         let mut written: u32 = 0;
-        // SAFETY: `handle` is an open Named Pipe handle and `remaining` holds `to_write` readable bytes.
+        let mut overlapped = OVERLAPPED {
+            hEvent: event,
+            ..OVERLAPPED::default()
+        };
+        // SAFETY: `handle` is an overlapped Named Pipe handle, `remaining` holds `to_write`
+        // readable bytes, and `overlapped` remains alive on the stack until the I/O finishes
+        // or is cancelled and awaited below.
         let ok = unsafe {
             WriteFile(
                 handle,
                 remaining.as_ptr(),
                 to_write,
                 &mut written,
-                ptr::null_mut(),
+                &mut overlapped,
             )
         };
-        if ok == 0 || written == 0 {
+        if ok == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state.
+            if unsafe { GetLastError() } != ERROR_IO_PENDING {
+                return false;
+            }
+            // SAFETY: `event` is a valid Win32 event handle bound to `overlapped`.
+            let wait_res = unsafe { WaitForSingleObject(event, wait_ms) };
+            if wait_res != WAIT_OBJECT_0 {
+                // SAFETY: Cancel the pending overlapped write on `handle`.
+                let _ = unsafe { CancelIoEx(handle, &overlapped) };
+                // SAFETY: Wait for kernel cancellation completion before `overlapped`
+                // leaves the stack frame so the kernel never writes into freed stack memory.
+                let _ = unsafe { GetOverlappedResult(handle, &overlapped, &mut written, 1) };
+                return false;
+            }
+            // SAFETY: `event` was signaled, so the overlapped I/O result is ready.
+            let got = unsafe { GetOverlappedResult(handle, &overlapped, &mut written, 0) };
+            if got == 0 {
+                return false;
+            }
+        }
+        if written == 0 {
             return false;
         }
         offset = offset.saturating_add(written as usize);
     }
 
-    // SAFETY: `handle` is a live Named Pipe handle; flushing ensures frame delivery before close.
-    let _ = unsafe { FlushFileBuffers(handle) };
     true
 }
 
 fn open_pipe_for_write(pipe_w: &[u16], flags: u32) -> HANDLE {
-    // SAFETY: `pipe_w` is a NUL-terminated UTF-16 path.
+    // SAFETY: `pipe_w` is a NUL-terminated UTF-16 path; `READ_CONTROL` enables
+    // `GetSecurityInfo(..., OWNER_SECURITY_INFORMATION)` before writing any data.
     unsafe {
         CreateFileW(
             pipe_w.as_ptr(),
-            GENERIC_WRITE,
+            GENERIC_WRITE | READ_CONTROL,
             0,
             ptr::null(),
             OPEN_EXISTING,
@@ -1098,7 +1262,7 @@ fn launch_process_no_shell(exe_path: &str, command_line: &str) -> HRESULT {
 pub unsafe extern "system" fn DllMain(
     hinst_dll: HMODULE,
     fdw_reason: u32,
-    _lpv_reserved: *mut c_void,
+    lpv_reserved: *mut c_void,
 ) -> BOOL {
     catch_unwind(AssertUnwindSafe(|| {
         if fdw_reason == DLL_PROCESS_ATTACH {
@@ -1107,6 +1271,8 @@ pub unsafe extern "system" fn DllMain(
             // requires `DLL_THREAD_ATTACH` and `DLL_THREAD_DETACH` notifications
             // to allocate and reclaim per-thread CRT TLS state cleanly.
             MODULE_HANDLE.store(hinst_dll, Ordering::Release);
+        } else if fdw_reason == DLL_PROCESS_DETACH && lpv_reserved.is_null() {
+            MODULE_HANDLE.store(ptr::null_mut(), Ordering::Release);
         }
         1
     }))

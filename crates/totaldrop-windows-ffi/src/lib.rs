@@ -1021,6 +1021,18 @@ pub unsafe extern "C" fn totaldrop_win_validate_paths_json(
                 "paths_json pointer must not be null",
             );
         };
+        const MAX_PATHS_JSON_BYTES: usize = 4 * 1024 * 1024;
+        if json_str.len() > MAX_PATHS_JSON_BYTES {
+            return error_json(
+                "envelope_too_large",
+                Some("errorStorage"),
+                None,
+                format!(
+                    "paths_json payload ({} bytes) exceeds {MAX_PATHS_JSON_BYTES}-byte limit",
+                    json_str.len()
+                ),
+            );
+        }
         let raw_paths: Vec<String> = match serde_json::from_str(json_str) {
             Ok(paths) => paths,
             Err(err) => {
@@ -1066,6 +1078,7 @@ pub unsafe extern "C" fn totaldrop_win_send_files_start(
     region_tag: *const c_char,
 ) -> u64 {
     guard_ffi_u64(|| {
+        const MAX_PATHS_JSON_BYTES: usize = 4 * 1024 * 1024;
         // SAFETY: Forwarded from this function's safety contract.
         let Ok(Some(cfg_str)) = (unsafe { read_optional_c_str(cfg_json) }) else {
             return 0;
@@ -1074,6 +1087,9 @@ pub unsafe extern "C" fn totaldrop_win_send_files_start(
         let Ok(Some(paths_str)) = (unsafe { read_optional_c_str(paths_json) }) else {
             return 0;
         };
+        if paths_str.len() > MAX_PATHS_JSON_BYTES {
+            return 0;
+        }
         // SAFETY: Forwarded from this function's safety contract.
         let Ok(langs_opt) = (unsafe { read_optional_c_str(lang_tags) }) else {
             return 0;
@@ -1324,7 +1340,7 @@ pub unsafe extern "C" fn totaldrop_win_router_create(
     lang_tags: *const c_char,
     region_tag: *const c_char,
     app_version: *const c_char,
-    animations_enabled: bool,
+    animations_enabled: u8,
 ) -> u64 {
     guard_ffi_u64(|| {
         // SAFETY: Forwarded from this function's safety contract.
@@ -1344,7 +1360,7 @@ pub unsafe extern "C" fn totaldrop_win_router_create(
             .filter(|ver| !ver.is_empty());
         let version = sanitized_version.as_deref().unwrap_or(APP_VERSION);
         let localizer = build_localizer(langs_opt, region_opt);
-        router::create_router(session_id, localizer, version, animations_enabled)
+        router::create_router(session_id, localizer, version, animations_enabled != 0)
     })
 }
 
@@ -1439,16 +1455,16 @@ pub unsafe extern "C" fn totaldrop_win_router_update_locale_json(
 }
 
 /// Updates Windows reduced-motion (`UISettings.AnimationsEnabled`) state on the
-/// router and returns the direct `WinUiBridgeMessage`
+/// router (`enabled != 0`) and returns the direct `WinUiBridgeMessage`
 /// `{"kind":"mark_animation_state","data":{...}}` JSON.
 ///
 /// The returned pointer must be freed via [`totaldrop_win_string_free`].
 #[unsafe(no_mangle)]
 pub extern "C" fn totaldrop_win_router_set_animations_json(
     router_id: u64,
-    enabled: bool,
+    enabled: u8,
 ) -> *mut c_char {
-    guard_ffi_json(|| match router::set_animations(router_id, enabled) {
+    guard_ffi_json(|| match router::set_animations(router_id, enabled != 0) {
         Ok(msg) => serialize_or_error(&msg),
         Err(err) => router_error_json(err),
     })

@@ -201,10 +201,31 @@ impl SessionEntry {
     }
 
     fn push_event(&self, event: SessionEvent) {
+        /// Upper bound on buffered non-terminal events per transfer session.
+        const MAX_SESSION_EVENTS: usize = 256;
+
         if let Ok(mut inner) = self.state.lock()
             && !inner.destroyed
             && !inner.terminal
         {
+            if matches!(event, SessionEvent::Progress { .. })
+                && let Some(last) = inner.events.back_mut()
+                && matches!(last, SessionEvent::Progress { .. })
+            {
+                *last = event;
+                return;
+            }
+            if inner.events.len() >= MAX_SESSION_EVENTS {
+                if let Some(pos) = inner
+                    .events
+                    .iter()
+                    .position(|ev| matches!(ev, SessionEvent::Progress { .. }))
+                {
+                    let _ = inner.events.remove(pos);
+                } else {
+                    let _ = inner.events.pop_front();
+                }
+            }
             inner.events.push_back(event);
         }
     }
@@ -906,23 +927,44 @@ async fn run_accept_receive_files(
             return;
         }
     };
-    if std::fs::symlink_metadata(&dest).is_err()
-        && let Err(io_err) = std::fs::create_dir_all(&dest)
-    {
-        let _ = offer.stop().await;
-        let core_err = CoreError::Io(io_err);
-        let localized = LocalizedTransferError::from_core_error(&core_err, &entry.localizer, false);
-        entry.finish_with(SessionEvent::from_localized_error(localized));
-        return;
-    }
+    let dest_for_io = dest.clone();
+    let prep_handle = tokio::task::spawn_blocking(move || {
+        if std::fs::symlink_metadata(&dest_for_io).is_err()
+            && let Err(io_err) = std::fs::create_dir_all(&dest_for_io)
+        {
+            return Err(CoreError::Io(io_err));
+        }
+        check_windows_destination(&dest_for_io)
+    });
 
-    let checked_dest = match check_windows_destination(&dest) {
-        Ok(canonical) => canonical,
-        Err(err) => {
-            let _ = offer.stop().await;
+    let checked_dest = tokio::select! {
+        () = entry.cancel.wait_cancelled() => {
+            let err = offer.stop().await;
             let localized = LocalizedTransferError::from_core_error(&err, &entry.localizer, false);
             entry.finish_with(SessionEvent::from_localized_error(localized));
             return;
+        }
+        joined = prep_handle => match joined {
+            Ok(Ok(canonical)) => canonical,
+            Ok(Err(err)) => {
+                let _ = offer.stop().await;
+                let localized =
+                    LocalizedTransferError::from_core_error(&err, &entry.localizer, false);
+                entry.finish_with(SessionEvent::from_localized_error(localized));
+                return;
+            }
+            Err(join_err) => {
+                let _ = offer.stop().await;
+                entry.finish_with(SessionEvent::Failed {
+                    kind: "storage".to_owned(),
+                    l10n_key: "errorStorage".to_owned(),
+                    cause: String::new(),
+                    summary: entry.localizer.text("errorStorage"),
+                    cause_detail: None,
+                    technical_english: totaldrop_l10n::reveal_controls(&join_err.to_string()),
+                });
+                return;
+            }
         }
     };
 
@@ -1859,5 +1901,54 @@ mod tests {
                 Ok(PathBuf::from(format!(r"\\?\{long_win}")))
             );
         }
+    }
+
+    #[test]
+    fn session_event_queue_coalesces_progress_and_bounds_growth()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let localizer = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let entry = SessionEntry::new(localizer);
+
+        // Push a critical non-progress event first, then flood 5,000 Progress updates.
+        entry.push_event(SessionEvent::CodeReady {
+            code: totaldrop_windows_bridge::ValidatedCode::from_user_input("7-harbor-rocket")?,
+            share_text: "Get my files with TotalDrop. Code: 7-harbor-rocket".to_owned(),
+            files: 1,
+            dirs: 0,
+            total_bytes: 5_000,
+            formatted_total: "5.0 kB".to_owned(),
+            skipped: 0,
+            is_text: false,
+        });
+
+        for done_bytes in 1..=5_000u64 {
+            let percent = entry.localizer.format_percent(done_bytes, 5_000);
+            entry.push_event(SessionEvent::Progress {
+                done_bytes,
+                total_bytes: 5_000,
+                formatted_done: entry.localizer.format_bytes(done_bytes),
+                formatted_total: entry.localizer.format_bytes(5_000),
+                percent,
+            });
+        }
+
+        let inner = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            inner.events.len(),
+            2,
+            "consecutive Progress events must coalesce into a single latest entry"
+        );
+        assert!(matches!(
+            inner.events.front(),
+            Some(SessionEvent::CodeReady { .. })
+        ));
+        assert!(matches!(
+            inner.events.back(),
+            Some(SessionEvent::Progress {
+                done_bytes: 5_000,
+                ..
+            })
+        ));
+        Ok(())
     }
 }
