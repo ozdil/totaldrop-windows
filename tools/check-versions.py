@@ -428,6 +428,7 @@ def check_ffi_and_csproj(repo_root: Path, errors: list[str]) -> None:
 def _check_manifest_extensions(rel: str, root: ET.Element, errors: list[str]) -> None:
     appx_ns = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
     uap_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10}"
+    uap5_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10/5}"
     com_ns = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
     desktop_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
     desktop2_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/2}"
@@ -474,6 +475,7 @@ def _check_manifest_extensions(rel: str, root: ET.Element, errors: list[str]) ->
         app_ext = app_exts[0]
         allowed_app_ext_tags = {
             f"{uap_ns}Extension",
+            f"{uap5_ns}Extension",
             f"{com_ns}Extension",
             f"{desktop4_ns}Extension",
             f"{desktop_ns}Extension",
@@ -748,6 +750,62 @@ def _check_manifest_extensions(rel: str, root: ET.Element, errors: list[str]) ->
         if len(doc_d_all) != 2:
             errors.append(
                 f"{rel}: contains unexpected desktop:* elements (expected 2 total, found {len(doc_d_all)})"
+            )
+
+        # 4b. uap5:Extension (windows.appExecutionAlias): exact 1 AppExecutionAlias -> totaldrop.exe.
+        doc_uap5_exts = root.findall(f".//{uap5_ns}Extension")
+        app_uap5_exts = app_ext.findall(f"{uap5_ns}Extension")
+        if len(doc_uap5_exts) != 1 or len(app_uap5_exts) != 1:
+            errors.append(
+                f"{rel}: must declare exactly 1 <uap5:Extension> directly under "
+                f"Applications/Application/Extensions (doc={len(doc_uap5_exts)}, app={len(app_uap5_exts)})"
+            )
+        else:
+            uap5_ext = app_uap5_exts[0]
+            expect_eq(
+                errors,
+                f"{rel} <uap5:Extension> Category",
+                uap5_ext.attrib.get("Category"),
+                "windows.appExecutionAlias",
+            )
+            expect_eq(
+                errors,
+                f"{rel} <uap5:Extension> Executable",
+                uap5_ext.attrib.get("Executable"),
+                "totaldrop-winui.exe",
+            )
+            expect_eq(
+                errors,
+                f"{rel} <uap5:Extension> EntryPoint",
+                uap5_ext.attrib.get("EntryPoint"),
+                "Windows.FullTrustApplication",
+            )
+            doc_aliases = root.findall(f".//{uap5_ns}AppExecutionAlias")
+            child_aliases = uap5_ext.findall(f"{uap5_ns}AppExecutionAlias")
+            if len(doc_aliases) != 1 or len(child_aliases) != 1 or len(list(uap5_ext)) != 1:
+                errors.append(
+                    f"{rel}: <uap5:Extension> must contain exactly 1 <uap5:AppExecutionAlias> as its sole child "
+                    f"(doc={len(doc_aliases)}, direct={len(child_aliases)}, children={len(list(uap5_ext))})"
+                )
+            else:
+                alias_container = child_aliases[0]
+                exec_aliases = alias_container.findall(f"{uap5_ns}ExecutionAlias")
+                if len(list(alias_container)) != 1 or len(exec_aliases) != 1:
+                    errors.append(
+                        f"{rel}: <uap5:AppExecutionAlias> must contain exactly 1 <uap5:ExecutionAlias> "
+                        f"(children={len(list(alias_container))}, aliases={len(exec_aliases)})"
+                    )
+                else:
+                    expect_eq(
+                        errors,
+                        f"{rel} <uap5:ExecutionAlias> Alias",
+                        exec_aliases[0].attrib.get("Alias"),
+                        "totaldrop.exe",
+                    )
+        doc_uap5_all = [el for el in root.iter() if el.tag.startswith(uap5_ns)]
+        if len(doc_uap5_all) != 3:
+            errors.append(
+                f"{rel}: contains unexpected uap5:* elements (expected 3 total, found {len(doc_uap5_all)})"
             )
 
     # 5. Package-level desktop2:Extension (windows.firewallRules): exact 1 FirewallRules + 1 scoped Rule.

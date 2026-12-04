@@ -349,7 +349,9 @@ public partial class App : Application
         {
             ReadOnlySpan<char> argv0 = GetWin32FileName(tokens[0]);
             if (argv0.Equals("totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase)
-                || argv0.Equals("totaldrop-winui", StringComparison.OrdinalIgnoreCase))
+                || argv0.Equals("totaldrop-winui", StringComparison.OrdinalIgnoreCase)
+                || argv0.Equals("totaldrop.exe", StringComparison.OrdinalIgnoreCase)
+                || argv0.Equals("totaldrop", StringComparison.OrdinalIgnoreCase))
             {
                 tokens.RemoveAt(0);
             }

@@ -58,9 +58,9 @@ TotalDrop requires **no account, no login, no credentials, no phone number, no e
 
 ### Option B — Single-PC Functional Inspection (No Second Device Required)
 1. **Launch & theming:** Launch TotalDrop from the Start menu and verify Fluent 2 layout in Light, Dark, and High Contrast themes.
-2. **File Explorer context menu:** Right-click any file or folder in Windows 11 File Explorer and click **"Send with TotalDrop"** directly in the top-level menu. Confirm TotalDrop opens (or focuses its single window) on the **Send** view with the selected items queued.
+2. **File Explorer context menu & Windows 11 shell integration:** Right-click any file or folder in Windows 11 File Explorer and click **"Send with TotalDrop"** directly in the top-level menu. Confirm TotalDrop opens (or focuses its single window) on the **Send** view with the selected items queued. You can also right-click the taskbar icon to inspect the localized JumpList tasks (**Send**, **Send from clipboard**, **Receive**, with OS Recent/Frequent file history disabled via `JumpListSystemGroupKind.None`), invoke `totaldrop.exe` from Windows Terminal via the packaged `uap5:AppExecutionAlias`, drag files anywhere onto the window, or press `Ctrl+V` with files copied in Explorer. Live transfer progress is mirrored on the Windows 11 taskbar icon (`ITaskbarList3`), and clicking **Open folder** after receiving highlights the received files in File Explorer (`SHOpenFolderAndSelectItems`).
 3. **Protocol URI handling:** Open `totaldrop://r/7-harbor-rocket` from `Win+R` or a browser. Confirm TotalDrop focuses the **Receive** view with the validated code pre-filled without auto-dialing the network until the user clicks **Connect**.
-4. **Settings & Privacy Mode:** Open **Settings** from the top navigation bar. Verify the default rendezvous server (`wss://rendezvous.totaldrop.app`), inspect the **Privacy mode** toggle confirmation dialog, and confirm settings persist locally in `%LOCALAPPDATA%\TotalDrop\settings.json`.
+4. **Settings & Privacy Mode:** Open **Settings** from the top navigation bar. Verify the default rendezvous server (`wss://rendezvous.totaldrop.app`), inspect the **Privacy mode** toggle confirmation dialog, and confirm settings (including restored window placement) persist locally in `%LOCALAPPDATA%\TotalDrop\settings.json`.
 
 ---
 
