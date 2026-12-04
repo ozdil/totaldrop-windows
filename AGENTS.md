@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The TotalDrop Contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # AGENTS.md — Engineering, Co-Maintainer & AI Contributor Guidelines
 
 Welcome to the **TotalDrop** multi-repository ecosystem (`https://github.com/totaldrop-app`).
@@ -22,25 +25,31 @@ these rules without exception:
      requests, issues, review comments, CI workflows, and documentation in
      **English**.
    - Never introduce non-English filenames or governance documents inside any
-     repository (user-facing 35-language translations under `l10n/`, `public/i18n/`,
+     repository (user-facing 35-language translations under `l10n/`, `Strings/`,
      `privacy/`, and `docs/readme/` are the sole intentional localization files).
 
 3. **Security & Architecture Invariants:**
    - All cryptography, PAKE (`CPace`), post-quantum hybrid handshakes
      (`Noise XXpsk3` + `ML-KEM-768`), Ghost Ring primitives (`Ed25519 + ML-DSA-65`,
-     `X-Wing`), and wire parsers live strictly in Rust (`totaldrop-crypto`,
-     `totaldrop-proto`, `totaldrop-core`) with `unsafe_code = "forbid"`.
-   - Native UI layers (`Qt 6`, `Flutter`, `WinUI 3`, `SwiftUI`, `Web DOM`) NEVER
-     implement cryptography or bypass path-confinement / sanitization helpers.
+     `X-Wing`), wire parsers, and pure-Rust Windows bridge logic live strictly in
+     Rust (`totaldrop-crypto`, `totaldrop-proto`, `totaldrop-core`,
+     `totaldrop-l10n`, `totaldrop-windows-bridge`) with `unsafe_code = "forbid"`.
+   - Narrow C ABI / Win32 COM boundary crates (`totaldrop-windows-ffi`,
+     `totaldrop-explorer-ext`) isolate all `unsafe` code behind
+     `unsafe_op_in_unsafe_fn = "deny"`, `clippy::undocumented_unsafe_blocks = "deny"`,
+     and `catch_unwind` panic boundaries.
+   - Native UI layers (`Qt 6`, `Flutter`, `WinUI 3`, `SwiftUI`) NEVER implement
+     cryptography or bypass path-confinement / sanitization helpers.
    - Untrusted strings (filenames, peer labels, errors) must be sanitized against
      control and Bidi characters before terminal or UI rendering.
    - Every new wire/manifest/IPC parser requires unit tests for specific error
      variants and a `cargo-fuzz` harness in `totaldrop-formal-fuzz`.
 
-4. **Sub-Platform × CPU Isolation (`ADR 0020`):**
+4. **Sub-Platform × CPU Isolation (`ADR 0020` & `ADR 0016`):**
    - Keep every `subplatforms/<format>/<arch>/` recipe reproducible
      (`SOURCE_DATE_EPOCH`), isolated from sibling formats/architectures, and
-     verified via Sigstore build provenance + `SHA256SUMS`.
+     aligned with Microsoft Store-only Windows distribution (`ADR 0016`) +
+     Sigstore build provenance on release `.msixbundle`/`.msixupload` tags.
 
 5. **35-Language Parity (`ADR 0008`):**
    - `totaldrop-core/l10n/` is the Single Source of Truth for all 35 languages
@@ -51,9 +60,13 @@ these rules without exception:
    - `cargo fmt --all -- --check`
    - `cargo clippy --workspace --all-targets --locked -- -D warnings`
    - `cargo test --workspace --locked`
-   - `./tools/check-spdx.sh` (every new `.rs`, `.ts`, `.js`, `.mjs`, `.sh`,
-     `.py`, `.css` file must include `SPDX-FileCopyrightText` and
-     `SPDX-License-Identifier` in its top 6 lines).
+   - `./tools/check-spdx.sh` (every new `.rs`, `.cs`, `.cpp`, `.h`, `.idl`, `.rc`,
+     `.ps1`, `.sh`, `.py`, `.yml`, `.yaml`, `.xaml`, `.csproj` file must include
+     `SPDX-FileCopyrightText` and `SPDX-License-Identifier` in its top 6 lines).
+   - Run Windows packaging/asset/l10n/Store verifiers when present
+     (`tools/check-versions.py`, `tools/render-windows-assets.py --check`,
+     `tools/check-resw-parity.py --check`, `tools/generate-store-listings.py --check`,
+     `tools/verify-subplatforms.py`, `tools/verify-msix-artifact.py --self-test-bundle`).
    - Never commit signing keys, tokens, or `.gitleaksignore`, and never probe or
      load-test live production endpoints (`totaldrop.app`, `rendezvous.totaldrop.app`,
      `relay.totaldrop.app`) outside approved deployment health probes.
