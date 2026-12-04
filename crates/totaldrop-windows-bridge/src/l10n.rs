@@ -459,6 +459,7 @@ pub fn explorer_verb_catalog() -> Vec<ExplorerVerbEntry> {
 #[derive(Debug)]
 pub struct WindowsLocalizer {
     strings: Strings,
+    regional_percent_strings: Strings,
     region_tag: String,
 }
 
@@ -505,8 +506,16 @@ impl WindowsLocalizer {
             .or_else(|| raw_tags.first().cloned())
             .unwrap_or_else(|| strings.tag().to_owned());
 
+        let percent_numeric = totaldrop_l10n::locale::parse(&resolved_region)
+            .or_else(|| totaldrop_l10n::locale::parse("en-US"))
+            .unwrap_or(Locale::UNKNOWN);
+        let pattern_locale = regional_percent_pattern_locale(&percent_numeric);
+        let regional_percent_strings =
+            Strings::new(Domain::App, &[pattern_locale], Some(&percent_numeric));
+
         Self {
             strings,
+            regional_percent_strings,
             region_tag: resolved_region,
         }
     }
@@ -581,7 +590,12 @@ impl WindowsLocalizer {
     /// regional percent placement and floor rounding (`#483`).
     #[must_use]
     pub fn format_percent(&self, done: u64, total: u64) -> RegionalPercent {
-        format_regional_percent(done, total, &self.region_tag)
+        let whole = whole_percent(done, total);
+        let formatted = self.regional_percent_strings.get(
+            "progressPercent",
+            &[("percent", Arg::Count(u64::from(whole)))],
+        );
+        RegionalPercent { whole, formatted }
     }
 
     /// Formats the localized share sentence (`sendShareText`) with the transfer

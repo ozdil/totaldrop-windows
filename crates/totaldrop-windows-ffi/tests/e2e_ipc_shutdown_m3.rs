@@ -121,7 +121,7 @@ impl RouterGuard {
                 lang_c.as_ptr(),
                 region_c.as_ptr(),
                 ver_c.as_ptr(),
-                animations_enabled,
+                u8::from(animations_enabled),
             )
         };
         if handle == 0 {
@@ -551,7 +551,7 @@ fn t1_f17_01_router_lifecycle_explorer_locale_animations_drain() -> TestResult {
         Some("Doğrulama kelimeleri")
     );
 
-    let anim_msg = take_json(totaldrop_win_router_set_animations_json(router.id(), false))?;
+    let anim_msg = take_json(totaldrop_win_router_set_animations_json(router.id(), 0))?;
     assert_eq!(
         anim_msg.get("kind").and_then(Value::as_str),
         Some("mark_animation_state")

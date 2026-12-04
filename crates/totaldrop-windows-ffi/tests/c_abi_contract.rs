@@ -1336,11 +1336,9 @@ fn router_lifecycle_chunked_framing_locale_animations_and_ndjson_drain() -> Test
     let ver = c_str("0.1.0-beta.1")?;
 
     // SAFETY: All CStrings are live NUL-terminated UTF-8 buffers.
-    let h1 =
-        unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ver.as_ptr(), true) };
+    let h1 = unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ver.as_ptr(), 1) };
     // SAFETY: Null optional strings default safely to English and APP_VERSION.
-    let h2 =
-        unsafe { totaldrop_win_router_create(2, ptr::null(), ptr::null(), ptr::null(), false) };
+    let h2 = unsafe { totaldrop_win_router_create(2, ptr::null(), ptr::null(), ptr::null(), 0) };
     assert_ne!(h1, 0);
     assert!(h2 > h1, "router handles must be strictly monotonic");
 
@@ -1431,7 +1429,7 @@ fn router_lifecycle_chunked_framing_locale_animations_and_ndjson_drain() -> Test
         Some(3200)
     );
 
-    let anim_off = decode_and_free(totaldrop_win_router_set_animations_json(h1, false))?;
+    let anim_off = decode_and_free(totaldrop_win_router_set_animations_json(h1, 0))?;
     assert_eq!(
         anim_off
             .get("data")
@@ -1501,7 +1499,7 @@ fn router_ipc_frame_bounds_eof_truncation_and_schema_rejections() -> TestResult 
     let en = c_str("en-US")?;
     // SAFETY: `en` is a live NUL-terminated CString.
     let router =
-        unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ptr::null(), 1) };
     assert_ne!(router, 0);
     let _ = take_raw_and_free(totaldrop_win_router_drain_ndjson(router))?;
 
@@ -1711,7 +1709,7 @@ fn router_busy_states_share_target_unc_text_bidi_and_error_safety() -> TestResul
     let en = c_str("en-US")?;
     // SAFETY: `en` is a live NUL-terminated CString.
     let router =
-        unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(1, en.as_ptr(), en.as_ptr(), ptr::null(), 1) };
     assert_ne!(router, 0);
 
     // 1. ShareTarget UNC normalization (T1-F18-02).
@@ -1878,7 +1876,7 @@ fn router_busy_states_share_target_unc_text_bidi_and_error_safety() -> TestResul
     let bad_utf8_ptr = bad_utf8.as_ptr().cast::<c_char>();
     // SAFETY: `bad_utf8_ptr` is NUL-terminated invalid UTF-8.
     let bad_utf8_router =
-        unsafe { totaldrop_win_router_create(1, bad_utf8_ptr, ptr::null(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(1, bad_utf8_ptr, ptr::null(), ptr::null(), 1) };
     assert_eq!(bad_utf8_router, 0);
 
     // SAFETY: `ptr::null()` with `len > 0` returns null_pointer without dereference.
@@ -1921,7 +1919,7 @@ fn router_busy_states_share_target_unc_text_bidi_and_error_safety() -> TestResul
         totaldrop_win_router_ingest_ipc_bytes_json(router, ptr::null(), 0)
     })?;
     assert_strict_four_field_error(&dead_eof, "invalid_handle", Some("errorOther"))?;
-    let dead_anim = decode_and_free(totaldrop_win_router_set_animations_json(router, true))?;
+    let dead_anim = decode_and_free(totaldrop_win_router_set_animations_json(router, 1))?;
     assert_strict_four_field_error(&dead_anim, "invalid_handle", Some("errorOther"))?;
     let dead_drain = decode_and_free(totaldrop_win_router_drain_ndjson(router))?;
     assert_strict_four_field_error(&dead_drain, "invalid_handle", Some("errorOther"))?;
@@ -1943,7 +1941,7 @@ fn router_create_sanitizes_app_version_across_initial_bundle_and_locale_updates(
 
     // SAFETY: All pointers are live NUL-terminated CStrings.
     let router = unsafe {
-        totaldrop_win_router_create(7, en.as_ptr(), en.as_ptr(), hostile_version.as_ptr(), true)
+        totaldrop_win_router_create(7, en.as_ptr(), en.as_ptr(), hostile_version.as_ptr(), 1)
     };
     assert_ne!(router, 0);
 
@@ -2012,7 +2010,7 @@ fn router_create_sanitizes_app_version_across_initial_bundle_and_locale_updates(
     let all_disallowed = c_str("\u{202E}\x1b\u{009B}\u{FDD0}\u{E0041}\u{2069}   ")?;
     // SAFETY: All pointers are live NUL-terminated CStrings.
     let fallback_router = unsafe {
-        totaldrop_win_router_create(8, en.as_ptr(), en.as_ptr(), all_disallowed.as_ptr(), false)
+        totaldrop_win_router_create(8, en.as_ptr(), en.as_ptr(), all_disallowed.as_ptr(), 0)
     };
     assert_ne!(fallback_router, 0);
     let fb_ndjson = take_raw_and_free(totaldrop_win_router_drain_ndjson(fallback_router))?;
@@ -2039,7 +2037,7 @@ fn router_ingest_ipc_bytes_sanitizes_and_bounds_invalid_json_and_unknown_word_er
     let en = c_str("en-US")?;
     // SAFETY: `en` is a live NUL-terminated CString.
     let router =
-        unsafe { totaldrop_win_router_create(9, en.as_ptr(), en.as_ptr(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(9, en.as_ptr(), en.as_ptr(), ptr::null(), 1) };
     assert_ne!(router, 0);
 
     // 1. Oversized hostile ActivationError::InvalidJson (5,000-char unknown variant with RLO/ESC/CSI/Nonchar/Tag).
@@ -2133,7 +2131,7 @@ fn serde_json_errors_in_router_activity_format_message_and_validate_paths_are_bo
     let en = c_str("en-US")?;
     // SAFETY: `en` is a live NUL-terminated CString.
     let router =
-        unsafe { totaldrop_win_router_create(10, en.as_ptr(), en.as_ptr(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(10, en.as_ptr(), en.as_ptr(), ptr::null(), 1) };
     assert_ne!(router, 0);
 
     let huge_hostile = format!(
@@ -2414,7 +2412,7 @@ fn tier5_validate_server_url_rejects_bidi_non_ascii_and_router_bounds_400k_ipc_f
     let en = c_str("en-US")?;
     // SAFETY: `en` is a live NUL-terminated CString.
     let router =
-        unsafe { totaldrop_win_router_create(19, en.as_ptr(), en.as_ptr(), ptr::null(), true) };
+        unsafe { totaldrop_win_router_create(19, en.as_ptr(), en.as_ptr(), ptr::null(), 1) };
     assert_ne!(router, 0);
 
     let count = 400_000usize;
@@ -2442,5 +2440,36 @@ fn tier5_validate_server_url_rejects_bidi_non_ascii_and_router_bounds_400k_ipc_f
         "router_ingest on 400k-path frame must reject bounded under 1s (took {elapsed:?})"
     );
     assert_eq!(totaldrop_win_router_destroy(router), FFI_OK);
+    Ok(())
+}
+
+#[test]
+fn router_u8_bool_abi_and_paths_json_size_cap() -> TestResult {
+    let en = c_str("en-US")?;
+    // Non-0/1 u8 byte (2) must safely evaluate as true without C ABI UB.
+    // SAFETY: `en` is a live NUL-terminated CString.
+    let router =
+        unsafe { totaldrop_win_router_create(21, en.as_ptr(), en.as_ptr(), ptr::null(), 2) };
+    assert_ne!(router, 0);
+    let anim_on = decode_and_free(totaldrop_win_router_set_animations_json(router, 42))?;
+    assert_eq!(
+        anim_on.get("kind").and_then(Value::as_str),
+        Some("mark_animation_state")
+    );
+    assert_eq!(totaldrop_win_router_destroy(router), FFI_OK);
+
+    // >4 MiB paths_json must be rejected before JSON deserialization.
+    let huge = format!("[\"{}\"]", "a".repeat(4 * 1024 * 1024 + 16));
+    let huge_c = c_str(&huge)?;
+    // SAFETY: `huge_c` is a live NUL-terminated CString.
+    let val_err = decode_and_free(unsafe { totaldrop_win_validate_paths_json(huge_c.as_ptr()) })?;
+    assert_strict_four_field_error(&val_err, "envelope_too_large", Some("errorStorage"))?;
+
+    let cfg_c = c_str(r#"{"rendezvous_server":"ws://127.0.0.1:1"}"#)?;
+    // SAFETY: All pointers are live NUL-terminated CStrings.
+    let sid = unsafe {
+        totaldrop_win_send_files_start(cfg_c.as_ptr(), huge_c.as_ptr(), en.as_ptr(), en.as_ptr())
+    };
+    assert_eq!(sid, 0, "oversized paths_json must return 0 handle");
     Ok(())
 }

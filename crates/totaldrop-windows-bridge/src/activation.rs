@@ -60,8 +60,14 @@ pub const MAX_SELECTION_ITEMS: usize = 10_000;
 /// single-instance Named Pipe (`4 MiB`).
 pub const MAX_ENVELOPE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Prefix of the session-local Windows Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`
-/// + `LOCAL\` namespace so remote SMB callers can never open it).
+/// Prefix of the per-session Windows Named Pipe.
+///
+/// Note: in the NT Named Pipe File System (`\Device\NamedPipe\`), `LOCAL\` is
+/// an ordinary path segment rather than an object-manager session boundary.
+/// Actual isolation is enforced by the server DACL (`PipeOptions.CurrentUserOnly`
+/// and `PIPE_REJECT_REMOTE_CLIENTS` / `PipeAccessRights`) and by the Explorer
+/// COM client verifying `OWNER_SECURITY_INFORMATION` against the calling user's
+/// SID before writing any frame.
 pub const LOCAL_PIPE_PREFIX: &str = r"\\.\pipe\LOCAL\app.totaldrop.TotalDrop.v1.";
 
 /// Reserved DOS / Win32 device stems rejected in every path segment.
