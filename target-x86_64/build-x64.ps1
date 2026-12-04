@@ -747,7 +747,7 @@ $ResolvedOutDir = if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 New-Item -ItemType Directory -Force -Path $ResolvedOutDir | Out-Null
 $ResolvedOutDir = (Resolve-Path -LiteralPath $ResolvedOutDir).Path
 
-$WorkRoot = Join-Path $RepoRoot "dist\work-x64"
+$WorkRoot = Join-Path $ResolvedOutDir "work-x64"
 $PublishDir = Join-Path $WorkRoot "publish-win-x64"
 $StagingDir = Join-Path $WorkRoot "staging-x64"
 $PriWorkDir = Join-Path $WorkRoot "pri-work-x64"
@@ -1033,7 +1033,7 @@ if ($SelfSignEphemeral) {
     }
     finally {
         if ($null -ne $Cert -and (Test-Path -LiteralPath "Cert:\CurrentUser\My\$($Cert.Thumbprint)")) {
-            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($Cert.Thumbprint)" -Force
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($Cert.Thumbprint)" -DeleteKey -Force
         }
     }
 } else {

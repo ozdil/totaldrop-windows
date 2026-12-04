@@ -16,7 +16,8 @@ if [ "${1:-}" = "--check-recipe" ]; then
   [ -f "$WORKFLOW" ] || { echo "missing workflow $WORKFLOW" >&2; exit 1; }
   sh -n "$UNIT_DIR/build.sh"
   sh -n "$UNIT_DIR/verify.sh"
-  grep -q 'windows-portable-zip-x86_64-v\*' "$WORKFLOW"
+  grep -q 'ADR 0016' "$WORKFLOW"
+  ! grep -q 'attest-build-provenance' "$WORKFLOW"
   echo "verify check ok: windows-portable-zip-x86_64"
   exit 0
 fi

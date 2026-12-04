@@ -120,8 +120,10 @@ def _run_cmd(
 def _check_spdx_top6(path: Path) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()[:6]
     head = "\n".join(lines)
+    # REUSE-IgnoreStart
     if "SPDX-FileCopyrightText:" not in head or "SPDX-License-Identifier:" not in head:
         raise ValueError(f"{path}: missing SPDX-FileCopyrightText / SPDX-License-Identifier in top 6 lines")
+    # REUSE-IgnoreEnd
 
 
 def _stage_version_check_root(
@@ -133,7 +135,7 @@ def _stage_version_check_root(
     publisher_x64: str | None = None,
     publisher_arm64: str | None = None,
 ) -> None:
-    """Copy the 6 Store-versioned files into dest and project version/identity attributes."""
+    """Copy the Store-versioned files into dest and project version/identity attributes."""
     rel_files = (
         "target-x86_64/Package.x64.appxmanifest",
         "target-arm64/Package.arm64.appxmanifest",
@@ -141,9 +143,14 @@ def _stage_version_check_root(
         "ui-winui3-fluent2/TotalDrop.WinUI.csproj",
         "target-x86_64/build-x64.ps1",
         "target-arm64/build-arm64.ps1",
+        "crates/totaldrop-windows-ffi/src/lib.rs",
+        "crates/totaldrop-windows-ffi/Cargo.toml",
+        "crates/totaldrop-explorer-ext/Cargo.toml",
     )
     for rel in rel_files:
         src = repo_root / rel
+        if not src.is_file():
+            continue
         dst = dest / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         text = src.read_text(encoding="utf-8")
@@ -187,6 +194,13 @@ def _stage_version_check_root(
         elif rel.endswith(".ps1"):
             text = re.sub(
                 r'(\[string\]\$Version\s*=\s*")[^"]*(")',
+                lambda m: f"{m.group(1)}{version}{m.group(2)}",
+                text,
+                count=1,
+            )
+        elif rel.endswith("crates/totaldrop-windows-ffi/src/lib.rs"):
+            text = re.sub(
+                r'(pub const MSIX_VERSION:\s*&str\s*=\s*")[^"]*(")',
                 lambda m: f"{m.group(1)}{version}{m.group(2)}",
                 text,
                 count=1,
@@ -380,26 +394,34 @@ def verify_site_step6(site_dir: Path, *, mode: str) -> None:
                 raise ValueError(f"privacy/{tag}.html missing required Windows storage path {req_path!r}")
 
 
+def _resolve_totaldrop_doc(totaldrop_dir: Path, english_name: str, legacy_name: str) -> Path:
+    """Resolve English doc filename first, falling back to legacy filename if totaldrop repo has not migrated yet."""
+    en_path = totaldrop_dir / "docs" / english_name
+    if en_path.is_file():
+        return en_path
+    return totaldrop_dir / "docs" / legacy_name
+
+
 def verify_docs_step6(totaldrop_dir: Path, core_dir: Path, *, mode: str) -> None:
-    """Audit totaldrop/docs/{tehdit-modeli,tasarim}.md and totaldrop-core/docs/{threat-model,design}.md."""
-    tm_tr_path = totaldrop_dir / "docs" / "tehdit-modeli.md"
-    ds_tr_path = totaldrop_dir / "docs" / "tasarim.md"
+    """Audit totaldrop/docs/{threat-model,design}.md (or legacy pre-migration names) and totaldrop-core/docs/{threat-model,design}.md."""
+    tm_td_path = _resolve_totaldrop_doc(totaldrop_dir, "threat-model.md", "tehdit-modeli.md")
+    ds_td_path = _resolve_totaldrop_doc(totaldrop_dir, "design.md", "tasarim.md")
     tm_en_path = core_dir / "docs" / "threat-model.md"
     ds_en_path = core_dir / "docs" / "design.md"
-    for p in (tm_tr_path, ds_tr_path, tm_en_path, ds_en_path):
+    for p in (tm_td_path, ds_td_path, tm_en_path, ds_en_path):
         if not p.is_file():
             raise ValueError(f"missing ecosystem doc: {p}")
 
     if mode == "pre-reservation":
         return
 
-    tm_tr = tm_tr_path.read_text(encoding="utf-8")
+    tm_td = tm_td_path.read_text(encoding="utf-8")
     tm_en = tm_en_path.read_text(encoding="utf-8")
-    ds_tr = ds_tr_path.read_text(encoding="utf-8")
+    ds_td = ds_td_path.read_text(encoding="utf-8")
     ds_en = ds_en_path.read_text(encoding="utf-8")
 
     # T12 Store channel + Store re-signing provenance caveat + Partner Center single point of trust + runFullTrust
-    for label, txt in (("totaldrop/docs/tehdit-modeli.md", tm_tr), ("totaldrop-core/docs/threat-model.md", tm_en)):
+    for label, txt in ((f"totaldrop/docs/{tm_td_path.name}", tm_td), ("totaldrop-core/docs/threat-model.md", tm_en)):
         low = txt.lower()
         if "t12" not in low or "microsoft store" not in low:
             raise ValueError(f"{label}: missing T12 Microsoft Store channel update")
@@ -407,10 +429,10 @@ def verify_docs_step6(totaldrop_dir: Path, core_dir: Path, *, mode: str) -> None
             raise ValueError(f"{label}: missing Partner Center single-point-of-trust note")
         if "runfulltrust" not in low or "appcontainer" not in low:
             raise ValueError(f"{label}: missing Windows runFullTrust (no AppContainer sandbox) entry")
-        if "re-sign" not in low and "yeniden imzala" not in low:
+        if "re-sign" not in low and "resign" not in low:
             raise ValueError(f"{label}: missing Microsoft Store re-signing provenance caveat")
 
-    for label, txt in (("totaldrop/docs/tasarim.md", ds_tr), ("totaldrop-core/docs/design.md", ds_en)):
+    for label, txt in ((f"totaldrop/docs/{ds_td_path.name}", ds_td), ("totaldrop-core/docs/design.md", ds_en)):
         low = txt.lower()
         if "winui 3" not in low or "mica" not in low or "uisettings" not in low:
             raise ValueError(f"{label}: missing Windows 11 platform row (WinUI 3 / Mica / UISettings)")
@@ -555,10 +577,10 @@ def _project_docs_and_readmes_step6(
     shutil.copytree(src_totaldrop, dst_totaldrop, ignore=shutil.ignore_patterns(".git", "target", "node_modules"))
     shutil.copytree(src_core, dst_core, ignore=shutil.ignore_patterns(".git", "target"))
 
-    # 1. totaldrop/docs/tehdit-modeli.md
-    tm_tr_p = dst_totaldrop / "docs" / "tehdit-modeli.md"
-    tm_tr = tm_tr_p.read_text(encoding="utf-8")
-    tm_tr += (
+    # 1. totaldrop/docs/threat-model.md (or legacy pre-migration filename)
+    tm_td_p = _resolve_totaldrop_doc(dst_totaldrop, "threat-model.md", "tehdit-modeli.md")
+    tm_td = tm_td_p.read_text(encoding="utf-8")
+    tm_td += (
         "\n\n### Windows 11 (Microsoft Store / `T12` & `rescap:runFullTrust`)\n"
         "- `T12`: Windows packages are distributed through Microsoft Store; Microsoft Store re-signs uploaded "
         "packages (Store re-signing), so CI Sigstore provenance cannot be verified directly on end-user devices "
@@ -566,7 +588,7 @@ def _project_docs_and_readmes_step6(
         "- Windows MSIX declares `rescap:runFullTrust` and executes at Medium Integrity Level outside an "
         "AppContainer sandbox.\n"
     )
-    tm_tr_p.write_text(tm_tr, encoding="utf-8")
+    tm_td_p.write_text(tm_td, encoding="utf-8")
 
     # 2. totaldrop-core/docs/threat-model.md
     tm_en_p = dst_core / "docs" / "threat-model.md"
@@ -581,7 +603,7 @@ def _project_docs_and_readmes_step6(
     )
     tm_en_p.write_text(tm_en, encoding="utf-8")
 
-    # 3. totaldrop/docs/tasarim.md & totaldrop-core/docs/design.md
+    # 3. totaldrop/docs/design.md (or legacy pre-migration filename) & totaldrop-core/docs/design.md
     win_row = (
         "| Windows 11 | WinUI 3 Fluent 2, `MicaBackdrop` (Acrylic / solid fallback), `UISettings` / "
         "`ThemeSettings` / `AccessibilitySettings` | Fluent 2 native controls | System (`ExtendsContentIntoTitleBar`) |\n"
@@ -590,7 +612,8 @@ def _project_docs_and_readmes_step6(
         "\nWindows 11 (`ui-winui3-fluent2/MainWindow.xaml.cs`, `SendPage`, `ReceivePage`) gates the 3.2 s "
         "Köşe rotation strictly on `UISettings.AnimationsEnabled`.\n"
     )
-    for ds_path in (dst_totaldrop / "docs" / "tasarim.md", dst_core / "docs" / "design.md"):
+    ds_td_p = _resolve_totaldrop_doc(dst_totaldrop, "design.md", "tasarim.md")
+    for ds_path in (ds_td_p, dst_core / "docs" / "design.md"):
         ds_txt = ds_path.read_text(encoding="utf-8")
         anchor = "| GNOME and others |"
         pos = ds_txt.find(anchor)
