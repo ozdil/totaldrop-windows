@@ -36,8 +36,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     private readonly AccessibilitySettings _accessibilitySettings = new();
     private readonly SettingsStore _settingsStore = new();
     private string _lastPrimaryTag = "send";
-    private bool _brandMarkRunning;
-    private bool _brandMarkDone;
+    private bool _sendMarkRunning;
+    private bool _sendMarkDone;
+    private bool _recvMarkRunning;
+    private bool _recvMarkDone;
     private bool _brandMarkAnimating;
     private readonly object _routerLock = new();
     private readonly SemaphoreSlim _routerStreamGate = new(1, 1);
@@ -49,6 +51,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     private ulong _routerId;
     private uint _sessionId;
     private bool _isWindowActive = true;
+    private bool _isClosed;
     private bool _closingConfirmed;
     private bool _isBusyNoticeOpen;
     private string _busyNoticeMessage = string.Empty;
@@ -68,6 +71,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     public bool AnimationsAllowed => _uiSettings.AnimationsEnabled;
 
     public uint SessionId => _sessionId;
+
+    public bool IsClosed => _isClosed;
 
     public bool HasActiveTransfer => SendVm.IsTransferRunning || ReceiveVm.IsTransferRunning;
 
@@ -101,14 +106,35 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     public MainWindow()
     {
-        _notificationService = new NotificationService(() => DispatcherQueue.TryEnqueue(BringToForeground));
+        _notificationService = new NotificationService(() =>
+        {
+            if (_isClosed)
+            {
+                return;
+            }
+
+            try
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_isClosed)
+                    {
+                        BringToForeground();
+                    }
+                });
+            }
+            catch (Exception)
+            {
+                // Ignore shutdown races if the DispatcherQueue has already closed.
+            }
+        });
 
         SendVm = new SendViewModel(Strings, _settingsStore);
         ReceiveVm = new ReceiveViewModel(Strings, _settingsStore);
         SettingsVm = new SettingsViewModel(Strings, _settingsStore);
 
-        SendVm.BrandMarkStateChanged = UpdateBrandMarkState;
-        ReceiveVm.BrandMarkStateChanged = UpdateBrandMarkState;
+        SendVm.BrandMarkStateChanged = UpdateSendBrandMarkState;
+        ReceiveVm.BrandMarkStateChanged = UpdateReceiveBrandMarkState;
         SendVm.TransferLifecycleChanged = OnTransferLifecycleChanged;
         ReceiveVm.TransferLifecycleChanged = OnTransferLifecycleChanged;
         SendVm.BackgroundNotificationReady = OnBackgroundNotificationReady;
@@ -131,7 +157,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         _uiSettings.AdvancedEffectsEnabledChanged += OnSystemEffectsChanged;
         _accessibilitySettings.HighContrastChanged += OnHighContrastChanged;
         Activated += OnWindowActivated;
-        RootShellGrid.ActualThemeChanged += (_, _) => UpdateTitleBarCaptionColors();
+        RootShellGrid.ActualThemeChanged += OnRootActualThemeChanged;
         ShellNavigation.Loaded += OnShellNavigationLoaded;
 
         NavigateToSend();
@@ -147,7 +173,27 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         AppWindow appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
         appWindow.Closing += OnAppWindowClosing;
-        appWindow.Resize(new SizeInt32(720, 640));
+
+        double dpiScale = 1.0;
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                uint dpi = NativeBridge.GetDpiForWindow(hwnd);
+                if (dpi >= 96)
+                {
+                    dpiScale = dpi / 96.0;
+                }
+            }
+            catch (Exception)
+            {
+                dpiScale = 1.0;
+            }
+        }
+
+        appWindow.Resize(new SizeInt32(
+            (int)Math.Round(720 * dpiScale),
+            (int)Math.Round(640 * dpiScale)));
 
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
@@ -288,14 +334,32 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     public void UpdateBrandMarkState(bool isRunning, bool isDone)
     {
-        _brandMarkRunning = isRunning;
-        _brandMarkDone = isDone;
+        _sendMarkRunning = isRunning;
+        _sendMarkDone = isDone;
+        _recvMarkRunning = isRunning;
+        _recvMarkDone = isDone;
+        RefreshBrandMarkVisual();
+    }
+
+    private void UpdateSendBrandMarkState(bool isRunning, bool isDone)
+    {
+        _sendMarkRunning = isRunning;
+        _sendMarkDone = isDone;
+        RefreshBrandMarkVisual();
+    }
+
+    private void UpdateReceiveBrandMarkState(bool isRunning, bool isDone)
+    {
+        _recvMarkRunning = isRunning;
+        _recvMarkDone = isDone;
         RefreshBrandMarkVisual();
     }
 
     public void RefreshBrandMarkVisual()
     {
-        bool shouldAnimate = _brandMarkRunning && _uiSettings.AnimationsEnabled;
+        bool anyRunning = _sendMarkRunning || _recvMarkRunning;
+        bool anyDone = !anyRunning && (_sendMarkDone || _recvMarkDone);
+        bool shouldAnimate = anyRunning && _uiSettings.AnimationsEnabled;
         if (shouldAnimate && !_brandMarkAnimating)
         {
             BrandMarkDoneCheckPath.Visibility = Visibility.Collapsed;
@@ -311,8 +375,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             }
 
             BrandMarkRotate.Angle = 0;
-            BrandMarkDoneCheckPath.Visibility =
-                _brandMarkDone && !_brandMarkRunning ? Visibility.Visible : Visibility.Collapsed;
+            BrandMarkDoneCheckPath.Visibility = anyDone ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -349,14 +412,33 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private void PollActiveSessionsOnce()
     {
+        if (_isClosed)
+        {
+            StopSessionPolling();
+            return;
+        }
+
         try
         {
             ulong sendSid = SendVm.ActiveSessionId;
             if (sendSid != 0)
             {
-                if (!NativeBridge.TryPollSessionEvents(sendSid, out List<SessionEventDto> sendEvents, out _))
+                if (!NativeBridge.TryPollSessionEvents(sendSid, out List<SessionEventDto> sendEvents, out BridgeErrorDto? sendErr))
                 {
+                    if (ContentFrame.Content is SendPage loadedSend)
+                    {
+                        loadedSend.DismissCancelDialog();
+                    }
+
+                    DestroySessionHandleOnly(sendSid);
                     SendVm.ActiveSessionId = 0;
+                    if (SendVm.IsTransferRunning)
+                    {
+                        SendVm.ApplySessionEvent(new SessionEventDto(
+                            Event: "failed",
+                            Summary: Strings.ErrorOther,
+                            TechnicalEnglish: sendErr?.Message ?? "send session poll failed"));
+                    }
                 }
                 else
                 {
@@ -381,9 +463,22 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             ulong recvSid = ReceiveVm.ActiveSessionId;
             if (recvSid != 0)
             {
-                if (!NativeBridge.TryPollSessionEvents(recvSid, out List<SessionEventDto> recvEvents, out _))
+                if (!NativeBridge.TryPollSessionEvents(recvSid, out List<SessionEventDto> recvEvents, out BridgeErrorDto? recvErr))
                 {
+                    if (ContentFrame.Content is ReceivePage loadedRecv)
+                    {
+                        loadedRecv.DismissCancelDialog();
+                    }
+
+                    DestroySessionHandleOnly(recvSid);
                     ReceiveVm.ActiveSessionId = 0;
+                    if (ReceiveVm.IsTransferRunning)
+                    {
+                        ReceiveVm.ApplySessionEvent(new SessionEventDto(
+                            Event: "failed",
+                            Summary: Strings.ErrorOther,
+                            TechnicalEnglish: recvErr?.Message ?? "receive session poll failed"));
+                    }
                 }
                 else
                 {
@@ -459,6 +554,34 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     public void DisposeSystemIntegrations()
     {
+        _isClosed = true;
+
+        _uiSettings.ColorValuesChanged -= OnSystemColorsChanged;
+        _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemEffectsChanged;
+        _accessibilitySettings.HighContrastChanged -= OnHighContrastChanged;
+        Activated -= OnWindowActivated;
+        RootShellGrid.ActualThemeChanged -= OnRootActualThemeChanged;
+        ShellNavigation.Loaded -= OnShellNavigationLoaded;
+
+        if (_brandMarkAnimating)
+        {
+            KoseRotationStoryboard.Stop();
+            _brandMarkAnimating = false;
+        }
+
+        if (ContentFrame.Content is SendPage sendPage)
+        {
+            sendPage.StopTrackingBindings();
+        }
+        else if (ContentFrame.Content is ReceivePage receivePage)
+        {
+            receivePage.StopTrackingBindings();
+        }
+        else if (ContentFrame.Content is SettingsPage settingsPage)
+        {
+            settingsPage.StopTrackingBindings();
+        }
+
         if (_sessionPollTimer is not null)
         {
             _sessionPollTimer.Stop();
@@ -550,22 +673,34 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task ShowCloseConfirmationDialogAsync()
     {
-        if (_activeCloseDialog is not null)
+        if (_activeCloseDialog is not null || _isClosed)
         {
             return;
         }
 
         if (ContentFrame.Content is SendPage sendPage)
         {
-            sendPage.DismissCancelDialog();
+            await sendPage.DismissCancelDialogAsync();
         }
         else if (ContentFrame.Content is ReceivePage receivePage)
         {
-            receivePage.DismissCancelDialog();
+            await receivePage.DismissCancelDialogAsync();
         }
         else if (ContentFrame.Content is SettingsPage settingsPage)
         {
-            settingsPage.DismissPrivacyDialog();
+            await settingsPage.DismissPrivacyDialogAsync();
+        }
+
+        if (_isClosed)
+        {
+            return;
+        }
+
+        if (!HasActiveTransfer)
+        {
+            _closingConfirmed = true;
+            Close();
+            return;
         }
 
         if (RootShellGrid.XamlRoot is null)
@@ -578,6 +713,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         ContentDialog dialog = new()
         {
             XamlRoot = RootShellGrid.XamlRoot,
+            FlowDirection = RootShellGrid.FlowDirection,
             Title = Strings.CancelTransferTitle,
             Content = Strings.CancelTransferBody,
             PrimaryButtonText = Strings.Stop,
@@ -594,7 +730,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 Close();
             }
         }
-        catch (COMException)
+        catch (Exception)
         {
             // Ignore dialog cancellation when another system modal or close raced.
         }
@@ -716,37 +852,101 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
+        if (_isClosed)
+        {
+            return;
+        }
+
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
         SyncRouterAnimationsEnabled();
         RefreshBrandMarkVisual();
     }
 
+    private void OnRootActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (!_isClosed)
+        {
+            UpdateTitleBarCaptionColors();
+        }
+    }
+
     private void OnSystemColorsChanged(UISettings sender, object args)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        if (_isClosed)
         {
-            ConfigureFluentBackdrop();
-            UpdateTitleBarCaptionColors();
-            RefreshBrandMarkVisual();
-        });
+            return;
+        }
+
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_isClosed)
+                {
+                    return;
+                }
+
+                ConfigureFluentBackdrop();
+                UpdateTitleBarCaptionColors();
+                RefreshBrandMarkVisual();
+            });
+        }
+        catch (Exception)
+        {
+            // Ignore shutdown races if the DispatcherQueue has already closed.
+        }
     }
 
     private void OnSystemEffectsChanged(UISettings sender, object args)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        if (_isClosed)
         {
-            SyncRouterAnimationsEnabled();
-            RefreshBrandMarkVisual();
-        });
+            return;
+        }
+
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_isClosed)
+                {
+                    return;
+                }
+
+                SyncRouterAnimationsEnabled();
+                RefreshBrandMarkVisual();
+            });
+        }
+        catch (Exception)
+        {
+            // Ignore shutdown races if the DispatcherQueue has already closed.
+        }
     }
 
     private void OnHighContrastChanged(AccessibilitySettings sender, object args)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        if (_isClosed)
         {
-            ConfigureFluentBackdrop();
-            UpdateTitleBarCaptionColors();
-        });
+            return;
+        }
+
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_isClosed)
+                {
+                    return;
+                }
+
+                ConfigureFluentBackdrop();
+                UpdateTitleBarCaptionColors();
+            });
+        }
+        catch (Exception)
+        {
+            // Ignore shutdown races if the DispatcherQueue has already closed.
+        }
     }
 
     /// <summary>
@@ -756,7 +956,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private void UpdateTitleBarCaptionColors()
     {
-        if (!AppWindowTitleBar.IsCustomizationSupported())
+        if (_isClosed || !AppWindowTitleBar.IsCustomizationSupported())
         {
             return;
         }
@@ -770,20 +970,30 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         if (_accessibilitySettings.HighContrast)
         {
-            Color windowText = _uiSettings.GetColorValue(UIColorType.Foreground);
-            Color highlight = _uiSettings.GetColorValue(UIColorType.Accent);
+            Color windowText = _uiSettings.UIElementColor(UIElementType.WindowText);
+            Color highlight = _uiSettings.UIElementColor(UIElementType.Highlight);
+            Color highlightText = _uiSettings.UIElementColor(UIElementType.HighlightText);
+            Color grayText = _uiSettings.UIElementColor(UIElementType.GrayText);
             titleBar.ButtonForegroundColor = windowText;
-            titleBar.ButtonHoverForegroundColor = Colors.Black;
+            titleBar.ButtonInactiveForegroundColor = grayText;
+            titleBar.ButtonHoverForegroundColor = highlightText;
             titleBar.ButtonHoverBackgroundColor = highlight;
+            titleBar.ButtonPressedForegroundColor = highlightText;
+            titleBar.ButtonPressedBackgroundColor = highlight;
             return;
         }
 
         bool isDark = RootShellGrid.ActualTheme == ElementTheme.Dark;
-        titleBar.ButtonForegroundColor = isDark ? Colors.White : Colors.Black;
-        titleBar.ButtonHoverForegroundColor = isDark ? Colors.White : Colors.Black;
+        Color fg = isDark ? Colors.White : Colors.Black;
+        titleBar.ButtonForegroundColor = fg;
+        titleBar.ButtonInactiveForegroundColor = isDark
+            ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x99, 0x00, 0x00, 0x00);
+        titleBar.ButtonHoverForegroundColor = fg;
         titleBar.ButtonHoverBackgroundColor = isDark
             ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)
             : Color.FromArgb(0x18, 0x00, 0x00, 0x00);
+        titleBar.ButtonPressedForegroundColor = Colors.White;
         titleBar.ButtonPressedBackgroundColor = _uiSettings.GetColorValue(UIColorType.Accent);
     }
 
@@ -792,6 +1002,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
             ContentFrame.Navigate(pageType, parameter);
+            if (ContentFrame.BackStack.Count > 0)
+            {
+                ContentFrame.BackStack.Clear();
+            }
         }
     }
 

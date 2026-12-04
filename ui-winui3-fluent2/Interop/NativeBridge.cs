@@ -446,6 +446,9 @@ public static partial class NativeBridge
     [LibraryImport("ole32.dll")]
     private static partial void CoTaskMemFree(nint pv);
 
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDpiForWindow(nint hwnd);
+
     /// <summary>
     /// Resolves the canonical default receive folder (<c>Downloads\TotalDrop</c>),
     /// using <c>SHGetKnownFolderPath(FOLDERID_Downloads)</c> on Windows and
@@ -580,7 +583,7 @@ public static partial class NativeBridge
         string langTags,
         string regionTag,
         string appVersion,
-        [MarshalAs(UnmanagedType.U1)] bool animationsEnabled);
+        byte animationsEnabled);
 
     [LibraryImport(BridgeDll, EntryPoint = "totaldrop_win_router_ingest_ipc_bytes_json")]
     public static unsafe partial nint RouterIngestIpcBytesJson(ulong routerId, byte* ptr, nuint len);
@@ -591,7 +594,7 @@ public static partial class NativeBridge
     [LibraryImport(BridgeDll, EntryPoint = "totaldrop_win_router_set_animations_json")]
     public static partial nint RouterSetAnimationsJson(
         ulong routerId,
-        [MarshalAs(UnmanagedType.U1)] bool enabled);
+        byte enabled);
 
     [LibraryImport(BridgeDll, EntryPoint = "totaldrop_win_router_set_activity_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint RouterSetActivityJson(ulong routerId, string activityJson);
@@ -1197,7 +1200,7 @@ public static partial class NativeBridge
             return true;
         }
 
-        if (TryExtractError(ndjson, out error))
+        if (ndjson.StartsWith("{\"ok\":false", StringComparison.Ordinal) && TryExtractError(ndjson, out error))
         {
             return false;
         }
@@ -1264,7 +1267,7 @@ public static partial class NativeBridge
             StripNul(langTags),
             StripNul(regionTag),
             StripNul(appVersion),
-            animationsEnabled);
+            animationsEnabled ? (byte)1 : (byte)0);
 
     /// <summary>
     /// Feeds raw Named Pipe bytes directly into Rust <c>IpcFrameDecoder</c> and
@@ -1355,7 +1358,7 @@ public static partial class NativeBridge
         mark = null;
         error = null;
 
-        string? json = TakeJsonString(RouterSetAnimationsJson(routerId, enabled));
+        string? json = TakeJsonString(RouterSetAnimationsJson(routerId, enabled ? (byte)1 : (byte)0));
         if (string.IsNullOrEmpty(json) || TryExtractError(json, out error))
         {
             return false;
@@ -1404,7 +1407,7 @@ public static partial class NativeBridge
             return true;
         }
 
-        if (TryExtractError(raw, out error))
+        if (raw.StartsWith("{\"ok\":false", StringComparison.Ordinal) && TryExtractError(raw, out error))
         {
             return false;
         }

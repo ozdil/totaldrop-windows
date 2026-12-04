@@ -283,7 +283,7 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock
                                 Grid.Column="0"
-                                Text="{x:Bind ViewModel.DestinationFolder, Mode=OneWay}"
+                                Text="{x:Bind ViewModel.SafeDestinationFolder, Mode=OneWay}"
                                 FlowDirection="LeftToRight"
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 VerticalAlignment="Center"
@@ -293,11 +293,15 @@
                                 x:Name="ChooseDestinationButton"
                                 Grid.Column="1"
                                 Click="OnChooseDestinationClick"
-                                AutomationProperties.Name="{x:Bind ViewModel.Strings.OpenFolder, Mode=OneWay}">
-                                <TextBlock
-                                    Text="{x:Bind ViewModel.Strings.OpenFolder, Mode=OneWay}"
-                                    TextWrapping="Wrap"
-                                    IsTextScaleFactorEnabled="True" />
+                                AutomationProperties.Name="{x:Bind ViewModel.Strings.OpenFolder, Mode=OneWay}"
+                                AutomationProperties.HelpText="{x:Bind ViewModel.SafeDestinationFolder, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <SymbolIcon Symbol="Folder" />
+                                    <TextBlock
+                                        Text="{x:Bind ViewModel.Strings.OpenFolder, Mode=OneWay}"
+                                        TextWrapping="Wrap"
+                                        IsTextScaleFactorEnabled="True" />
+                                </StackPanel>
                             </Button>
                         </Grid>
 
@@ -478,6 +482,7 @@
                         x:Name="ReceivedTextBox"
                         Text="{x:Bind ViewModel.DisplayReceivedText, Mode=OneWay}"
                         IsReadOnly="True"
+                        IsSpellCheckEnabled="False"
                         AcceptsReturn="True"
                         TextWrapping="Wrap"
                         MinHeight="120"

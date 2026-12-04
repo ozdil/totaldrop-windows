@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -31,10 +30,11 @@ public sealed partial class ReceivePage : Page
     private bool _koseAnimating;
     private ContentDialog? _activeCancelDialog;
 
-    public ReceiveViewModel ViewModel { get; private set; } = new();
+    public ReceiveViewModel ViewModel { get; private set; } = ReceiveViewModel.CreateDesignPlaceholder();
 
     public ReceivePage()
     {
+        NavigationCacheMode = NavigationCacheMode.Required;
         InitializeComponent();
         Unloaded += OnPageUnloaded;
     }
@@ -52,6 +52,13 @@ public sealed partial class ReceivePage : Page
                 ViewModel.SessionPollingRequested?.Invoke();
             }
         }
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        StopKoseAnimation();
+        DismissActiveDialog();
     }
 
     public void ShutdownSession()
@@ -73,12 +80,20 @@ public sealed partial class ReceivePage : Page
             ViewModel.ActiveSessionId = 0;
         }
 
-        RefreshKoseAnimation();
+        StopKoseAnimation();
+    }
+
+    public void StopTrackingBindings()
+    {
+        StopKoseAnimation();
+        DismissActiveDialog();
+        Bindings.StopTracking();
     }
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         // Active-session FFI polling is owned by MainWindow so tab switches never stall transfers.
+        StopKoseAnimation();
         DismissActiveDialog();
     }
 
@@ -216,9 +231,9 @@ public sealed partial class ReceivePage : Page
 
             pasted = await content.GetTextAsync();
         }
-        catch (COMException)
+        catch (Exception)
         {
-            // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN).
+            // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN) or WinRT clipboard failures.
             return;
         }
 
@@ -325,9 +340,9 @@ public sealed partial class ReceivePage : Page
         {
             folder = await picker.PickSingleFolderAsync();
         }
-        catch (COMException)
+        catch (Exception)
         {
-            // Ignore transient WinRT folder picker COM failures.
+            // Ignore transient WinRT folder picker failures.
             return;
         }
 
@@ -385,8 +400,20 @@ public sealed partial class ReceivePage : Page
 
         try
         {
-            _ = NativeBridge.ReceiveDecline(sid);
-            ViewModel.SessionPollingRequested?.Invoke();
+            int status = NativeBridge.ReceiveDecline(sid);
+            if (status == NativeBridge.FfiOk)
+            {
+                ViewModel.SessionPollingRequested?.Invoke();
+            }
+            else
+            {
+                ViewModel.ApplySessionEvent(new SessionEventDto(
+                    Event: "failed",
+                    Summary: ViewModel.Strings.ErrorOther,
+                    TechnicalEnglish: $"receive decline returned status {status}"));
+                DestroyCurrentSession();
+                RefreshKoseAnimation();
+            }
         }
         catch (DllNotFoundException)
         {
@@ -410,6 +437,7 @@ public sealed partial class ReceivePage : Page
         ContentDialog dialog = new()
         {
             XamlRoot = XamlRoot,
+            FlowDirection = FlowDirection,
             Title = ViewModel.Strings.CancelTransferTitle,
             Content = ViewModel.Strings.CancelTransferBody,
             PrimaryButtonText = ViewModel.Strings.Stop,
@@ -425,7 +453,7 @@ public sealed partial class ReceivePage : Page
                 CancelActiveSession();
             }
         }
-        catch (COMException)
+        catch (Exception)
         {
             // Ignore dialog cancellation when another modal or window close raced.
         }
@@ -469,7 +497,7 @@ public sealed partial class ReceivePage : Page
             Clipboard.SetContent(pkg);
             ViewModel.TextCopiedFeedbackVisible = true;
         }
-        catch (COMException)
+        catch (Exception)
         {
             // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN).
         }
@@ -523,10 +551,48 @@ public sealed partial class ReceivePage : Page
 
     public void DismissCancelDialog() => DismissActiveDialog();
 
+    public async Task DismissCancelDialogAsync()
+    {
+        ContentDialog? dialog = _activeCancelDialog;
+        if (dialog is null)
+        {
+            return;
+        }
+
+        TaskCompletionSource closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(ContentDialog sender, ContentDialogClosedEventArgs args) => closedTcs.TrySetResult();
+        dialog.Closed += OnClosed;
+        try
+        {
+            _activeCancelDialog = null;
+            dialog.Hide();
+            await Task.WhenAny(closedTcs.Task, Task.Delay(250));
+        }
+        catch (Exception)
+        {
+            // Ignore transient WinUI dialog teardown errors.
+        }
+        finally
+        {
+            dialog.Closed -= OnClosed;
+        }
+    }
+
     private void DismissActiveDialog()
     {
         _activeCancelDialog?.Hide();
         _activeCancelDialog = null;
+    }
+
+    private void StopKoseAnimation()
+    {
+        if (_koseAnimating)
+        {
+            ReceiveKoseStoryboard.Stop();
+            _koseAnimating = false;
+        }
+
+        ReceiveKoseRotate.Angle = 0;
     }
 
     public void RefreshKoseAnimation()
@@ -539,13 +605,7 @@ public sealed partial class ReceivePage : Page
         }
         else if (!shouldAnimate)
         {
-            if (_koseAnimating)
-            {
-                ReceiveKoseStoryboard.Stop();
-                _koseAnimating = false;
-            }
-
-            ReceiveKoseRotate.Angle = 0;
+            StopKoseAnimation();
         }
     }
 }

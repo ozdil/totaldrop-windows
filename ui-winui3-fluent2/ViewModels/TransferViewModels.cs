@@ -492,6 +492,7 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
 public sealed partial class TransferItemModel : ObservableViewModel
 {
     private string _formattedSize;
+    private string _removeAccessibleName;
 
     public TransferItemModel(
         string safeDisplayName,
@@ -499,14 +500,18 @@ public sealed partial class TransferItemModel : ObservableViewModel
         string unprefixedPath,
         bool isDirectory,
         ulong byteSize,
-        string formattedSize)
+        string formattedSize,
+        bool isCounting = false,
+        string? removeLabel = null)
     {
         SafeDisplayName = safeDisplayName;
         ExtendedPath = extendedPath;
         UnprefixedPath = unprefixedPath;
         IsDirectory = isDirectory;
         ByteSize = byteSize;
+        IsCounting = isCounting;
         _formattedSize = formattedSize;
+        _removeAccessibleName = FormatRemoveLabel(removeLabel, safeDisplayName);
     }
 
     public string SafeDisplayName { get; }
@@ -517,6 +522,8 @@ public sealed partial class TransferItemModel : ObservableViewModel
 
     public bool IsDirectory { get; }
 
+    public bool IsCounting { get; set; }
+
     public ulong ByteSize { get; set; }
 
     public string FormattedSize
@@ -524,6 +531,22 @@ public sealed partial class TransferItemModel : ObservableViewModel
         get => _formattedSize;
         set => SetField(ref _formattedSize, value);
     }
+
+    public string RemoveAccessibleName
+    {
+        get => _removeAccessibleName;
+        private set => SetField(ref _removeAccessibleName, value);
+    }
+
+    public void UpdateRemoveLabel(string? removeLabel)
+    {
+        RemoveAccessibleName = FormatRemoveLabel(removeLabel, SafeDisplayName);
+    }
+
+    private static string FormatRemoveLabel(string? removeLabel, string safeDisplayName) =>
+        string.IsNullOrWhiteSpace(removeLabel)
+            ? safeDisplayName
+            : $"{removeLabel} {safeDisplayName}";
 }
 
 /// <summary>
@@ -569,6 +592,8 @@ public enum ReceivePhase
 [GeneratedBindableCustomProperty]
 public sealed partial class SendViewModel : ObservableViewModel
 {
+    private const int FallbackDisplayPreviewChars = 16 * 1024;
+
     private SendInputMode _mode = SendInputMode.Files;
     private SendPhase _phase = SendPhase.Idle;
     private bool _useStrongerThreeWordCode;
@@ -606,6 +631,9 @@ public sealed partial class SendViewModel : ObservableViewModel
         Settings = settings ?? new SettingsStore();
         _useStrongerThreeWordCode = Settings.Current.StrongerThreeWordCode;
     }
+
+    internal static SendViewModel CreateDesignPlaceholder() =>
+        new(new UiStringsViewModel(), SettingsStore.CreateDesignPlaceholder());
 
     public UiStringsViewModel Strings { get; }
 
@@ -649,6 +677,10 @@ public sealed partial class SendViewModel : ObservableViewModel
             }
         }
     }
+
+    public bool IsFilesMode => _mode == SendInputMode.Files;
+
+    public bool IsTextMode => _mode == SendInputMode.Text;
 
     public SendPhase Phase
     {
@@ -949,6 +981,15 @@ public sealed partial class SendViewModel : ObservableViewModel
     public void RefreshLocalizedDefaults()
     {
         NotifyChanged(nameof(PageTitle));
+        foreach (TransferItemModel item in SelectedItems)
+        {
+            item.UpdateRemoveLabel(Strings.SendRemove);
+            if (item.IsDirectory && item.IsCounting)
+            {
+                item.FormattedSize = Strings.SendCounting;
+            }
+        }
+
         if (SelectedItems.Count == 0)
         {
             SelectionSummary = Strings.SendEmpty;
@@ -1024,6 +1065,7 @@ public sealed partial class SendViewModel : ObservableViewModel
         {
             if (priorByKey.TryGetValue(item.ExtendedPath, out TransferItemModel? reused))
             {
+                reused.UpdateRemoveLabel(Strings.SendRemove);
                 SelectedItems.Add(reused);
                 continue;
             }
@@ -1070,7 +1112,9 @@ public sealed partial class SendViewModel : ObservableViewModel
                 item.UnprefixedPath,
                 isDir,
                 size,
-                formattedSize));
+                formattedSize,
+                isCounting: isDir,
+                removeLabel: Strings.SendRemove));
         }
 
         SelectionError = string.Empty;
@@ -1104,7 +1148,7 @@ public sealed partial class SendViewModel : ObservableViewModel
         foreach (TransferItemModel item in SelectedItems)
         {
             totalBytes += item.ByteSize;
-            if (item.IsDirectory && string.Equals(item.FormattedSize, Strings.SendCounting, StringComparison.Ordinal))
+            if (item.IsDirectory && item.IsCounting)
             {
                 stillCounting = true;
             }
@@ -1138,10 +1182,15 @@ public sealed partial class SendViewModel : ObservableViewModel
             return;
         }
 
+        bool containsNul = pasted.Contains('\0');
+        string bridgeInput = containsNul
+            ? pasted.Replace("\0", "<U+0000>", StringComparison.Ordinal)
+            : pasted;
+
         SanitizedPeerTextDto? sanitized = null;
         try
         {
-            sanitized = NativeBridge.TrySanitizeText(pasted);
+            sanitized = NativeBridge.TrySanitizeText(bridgeInput);
         }
         catch (DllNotFoundException)
         {
@@ -1154,7 +1203,15 @@ public sealed partial class SendViewModel : ObservableViewModel
             IsBigTextActive = true;
             RawTextInput = sanitized.DisplayText;
             TextShortenedNoticeVisible = true;
-            TextHiddenNoticeVisible = sanitized.HasHiddenControls;
+            TextHiddenNoticeVisible = containsNul || sanitized.HasHiddenControls;
+        }
+        else if (sanitized is null && pasted.Length > FallbackDisplayPreviewChars)
+        {
+            _bigText = pasted;
+            IsBigTextActive = true;
+            RawTextInput = bridgeInput[..Math.Min(bridgeInput.Length, FallbackDisplayPreviewChars)];
+            TextShortenedNoticeVisible = true;
+            TextHiddenNoticeVisible = containsNul;
         }
         else
         {
@@ -1162,7 +1219,7 @@ public sealed partial class SendViewModel : ObservableViewModel
             IsBigTextActive = false;
             RawTextInput = pasted;
             TextShortenedNoticeVisible = false;
-            TextHiddenNoticeVisible = sanitized is { HasHiddenControls: true };
+            TextHiddenNoticeVisible = containsNul || sanitized is { HasHiddenControls: true };
         }
 
         RecomputeTextMetrics();
@@ -1194,14 +1251,18 @@ public sealed partial class SendViewModel : ObservableViewModel
 
         if (!_isBigTextActive && !string.IsNullOrEmpty(text))
         {
+            bool containsNul = text.Contains('\0');
             try
             {
-                SanitizedPeerTextDto? sanitized = NativeBridge.TrySanitizeText(text);
-                TextHiddenNoticeVisible = sanitized is { HasHiddenControls: true };
+                string bridgeInput = containsNul
+                    ? text.Replace("\0", "<U+0000>", StringComparison.Ordinal)
+                    : text;
+                SanitizedPeerTextDto? sanitized = NativeBridge.TrySanitizeText(bridgeInput);
+                TextHiddenNoticeVisible = containsNul || sanitized is { HasHiddenControls: true };
             }
             catch (DllNotFoundException)
             {
-                TextHiddenNoticeVisible = false;
+                TextHiddenNoticeVisible = containsNul;
             }
         }
         else if (string.IsNullOrEmpty(text))
@@ -1375,6 +1436,8 @@ public sealed partial class SendViewModel : ObservableViewModel
     private void NotifyModeAndActionProperties()
     {
         NotifyChanged(nameof(PageTitle));
+        NotifyChanged(nameof(IsFilesMode));
+        NotifyChanged(nameof(IsTextMode));
         NotifyChanged(nameof(FilesModeVisibility));
         NotifyChanged(nameof(TextModeVisibility));
         NotifyChanged(nameof(CanCreateCode));
@@ -1432,11 +1495,24 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
     private bool _showErrorDetails;
 
     public ReceiveViewModel(UiStringsViewModel? strings = null, SettingsStore? settings = null)
+        : this(strings, settings, resolveDownloadsFolder: true)
+    {
+    }
+
+    private ReceiveViewModel(
+        UiStringsViewModel? strings,
+        SettingsStore? settings,
+        bool resolveDownloadsFolder)
     {
         Strings = strings ?? new UiStringsViewModel();
         Settings = settings ?? new SettingsStore();
-        _destinationFolder = NativeBridge.ResolveDefaultDownloadsFolder();
+        _destinationFolder = resolveDownloadsFolder
+            ? NativeBridge.ResolveDefaultDownloadsFolder()
+            : string.Empty;
     }
+
+    internal static ReceiveViewModel CreateDesignPlaceholder() =>
+        new(new UiStringsViewModel(), SettingsStore.CreateDesignPlaceholder(), resolveDownloadsFolder: false);
 
     public UiStringsViewModel Strings { get; }
 
@@ -1564,8 +1640,20 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
     public string DestinationFolder
     {
         get => _destinationFolder;
-        set => SetField(ref _destinationFolder, value);
+        set
+        {
+            if (SetField(ref _destinationFolder, value))
+            {
+                NotifyChanged(nameof(SafeDestinationFolder));
+            }
+        }
     }
+
+    /// <summary>
+    /// Control- and Bidi-sanitized representation of <see cref="DestinationFolder"/>
+    /// for safe display in the Offer card UI.
+    /// </summary>
+    public string SafeDestinationFolder => Strings.SanitizeFilename(_destinationFolder);
 
     public int WholePercent
     {
@@ -1739,6 +1827,8 @@ public sealed partial class ReceiveViewModel : ObservableViewModel
         {
             RegionalPercentText = Strings.FormatPercent(0, 0).Formatted;
         }
+
+        NotifyChanged(nameof(SafeDestinationFolder));
     }
 
     public void ApplyActivatedCode(string validatedEnglishCode)
@@ -2031,6 +2121,9 @@ public sealed partial class SettingsViewModel : ObservableViewModel
         _serverUrlInput = _savedServerUrl;
         _privacyModeEnabled = Store.Current.PrivacyRelayOnly;
     }
+
+    internal static SettingsViewModel CreateDesignPlaceholder() =>
+        new(new UiStringsViewModel(), SettingsStore.CreateDesignPlaceholder());
 
     public UiStringsViewModel Strings { get; }
 
