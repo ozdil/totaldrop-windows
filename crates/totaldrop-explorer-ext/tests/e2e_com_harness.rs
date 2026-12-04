@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Opaque-box COM E2E test harness for `totaldrop_explorer_ext.dll` (`F16`,
 //! `T3-09`, `T4-07`).

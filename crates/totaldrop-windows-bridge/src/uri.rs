@@ -199,22 +199,49 @@ impl ValidatedCode {
     /// Returns [`UriValidationError`] describing why the typed code is not
     /// valid.
     pub fn from_user_input(input: &str) -> Result<Self, UriValidationError> {
-        let normalized = normalize_activation_prefix(input);
-        if input.len() <= MAX_LINK_BYTES
-            && !normalized.is_empty()
-            && let Some(code) = TransferCode::from_link(&normalized)
-        {
+        if input.len() <= MAX_LINK_BYTES {
+            let normalized = normalize_activation_prefix(input);
+            if !normalized.is_empty()
+                && let Some(code) = TransferCode::from_link(&normalized)
+            {
+                return Ok(Self::from_proto(&code));
+            }
+            if normalized.is_empty() {
+                return Err(UriValidationError::Empty);
+            }
+            // If the person pasted a link with a recognized scheme, reject it as a
+            // bad link rather than reporting "the code must start with a number".
+            if has_activation_scheme_prefix(&normalized) {
+                return Err(UriValidationError::InvalidActivationLink);
+            }
+            let code = TransferCode::parse(&normalized)?;
             return Ok(Self::from_proto(&code));
         }
-        if normalized.is_empty() {
+
+        // Inputs > MAX_LINK_BYTES cannot be valid links; inspect only the leading
+        // non-invisible prefix without cloning multi-MiB payloads before parsing.
+        let mut head = String::with_capacity(32);
+        let mut utf8_buf = [0u8; 4];
+        for ch in input.chars() {
+            if head.is_empty() && ch.is_whitespace() {
+                continue;
+            }
+            let stripped = totaldrop_proto::strip_invisible_format(ch.encode_utf8(&mut utf8_buf));
+            if stripped.is_empty() {
+                continue;
+            }
+            head.push_str(&stripped);
+            if head.len() >= 16 {
+                break;
+            }
+        }
+        if head.is_empty() {
             return Err(UriValidationError::Empty);
         }
-        // If the person pasted a link with a recognized scheme, reject it as a
-        // bad link rather than reporting "the code must start with a number".
-        if has_activation_scheme_prefix(&normalized) {
+        if has_activation_scheme_prefix(&head) {
             return Err(UriValidationError::InvalidActivationLink);
         }
-        let code = TransferCode::parse(&normalized)?;
+        let code = TransferCode::parse(input)?;
         Ok(Self::from_proto(&code))
     }
 
@@ -230,12 +257,23 @@ impl ValidatedCode {
     /// Returns [`UriValidationError::NoCodeFoundInText`] if no unambiguous
     /// transfer code or link is present.
     pub fn from_clipboard_text(text: &str) -> Result<Self, UriValidationError> {
+        /// Upper byte bound scanned from clipboard text to prevent multi-megabyte allocation DoS.
+        const MAX_CLIPBOARD_SCAN_BYTES: usize = 256 * 1024;
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(UriValidationError::Empty);
         }
-        if trimmed.len() <= MAX_LINK_BYTES {
-            let normalized = normalize_activation_prefix(trimmed);
+        let bounded = if trimmed.len() > MAX_CLIPBOARD_SCAN_BYTES {
+            let mut end = MAX_CLIPBOARD_SCAN_BYTES;
+            while end > 0 && !trimmed.is_char_boundary(end) {
+                end = end.saturating_sub(1);
+            }
+            trimmed.get(..end).unwrap_or("")
+        } else {
+            trimmed
+        };
+        if bounded.len() <= MAX_LINK_BYTES {
+            let normalized = normalize_activation_prefix(bounded);
             if !normalized.is_empty()
                 && let Some(code) = TransferCode::from_link(&normalized)
             {
@@ -244,9 +282,16 @@ impl ValidatedCode {
         }
         // Scan whitespace-delimited tokens for a standalone TotalDrop link inside
         // a longer message before falling back to `TransferCode::find`.
-        for token in trimmed.split_whitespace() {
-            let clean =
-                token.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '.'));
+        for token in bounded.split_whitespace() {
+            let clean = token.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')' | '<' | '>' | '"' | '\'' | '[' | ']' | ',' | '.' | ';' | '!'
+                )
+            });
+            if clean.len() > MAX_LINK_BYTES {
+                continue;
+            }
             let normalized = normalize_activation_prefix(clean);
             if (normalized.starts_with("https://totaldrop.app/r#")
                 || normalized.starts_with("http://totaldrop.app/r#")
@@ -256,7 +301,7 @@ impl ValidatedCode {
                 return Ok(Self::from_proto(&code));
             }
         }
-        let code = TransferCode::find(trimmed).ok_or(UriValidationError::NoCodeFoundInText)?;
+        let code = TransferCode::find(bounded).ok_or(UriValidationError::NoCodeFoundInText)?;
         Ok(Self::from_proto(&code))
     }
 

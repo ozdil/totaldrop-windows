@@ -2471,5 +2471,42 @@ fn router_u8_bool_abi_and_paths_json_size_cap() -> TestResult {
         totaldrop_win_send_files_start(cfg_c.as_ptr(), huge_c.as_ptr(), en.as_ptr(), en.as_ptr())
     };
     assert_eq!(sid, 0, "oversized paths_json must return 0 handle");
+
+    // > MAX_SELECTION_ITEMS JSON array (< 4 MiB) must reject during streaming deserialization.
+    let mut over_paths = String::from("[");
+    for idx in 0..=totaldrop_windows_bridge::activation::MAX_SELECTION_ITEMS {
+        if idx > 0 {
+            over_paths.push(',');
+        }
+        over_paths.push_str(r#""C:\\a""#);
+    }
+    over_paths.push(']');
+    let over_c = c_str(&over_paths)?;
+    // SAFETY: `over_c` is a live NUL-terminated CString.
+    let over_val = decode_and_free(unsafe { totaldrop_win_validate_paths_json(over_c.as_ptr()) })?;
+    assert_strict_four_field_error(&over_val, "too_many_items", Some("errorStorage"))?;
+    // SAFETY: All pointers are live NUL-terminated CStrings.
+    let over_sid = unsafe {
+        totaldrop_win_send_files_start(cfg_c.as_ptr(), over_c.as_ptr(), en.as_ptr(), en.as_ptr())
+    };
+    assert_eq!(
+        over_sid, 0,
+        "send_files_start must reject > MAX_SELECTION_ITEMS before session allocation"
+    );
+
+    // Port 0 must be rejected consistently across wss:// and loopback ws:// URLs.
+    for zero_port in [
+        "wss://example.invalid:0",
+        "wss://example.test:0/ws",
+        "ws://127.0.0.1:0",
+        "ws://localhost:0/ws",
+        "ws://[::1]:0",
+    ] {
+        let c_url = c_str(zero_port)?;
+        // SAFETY: `c_url` is a live NUL-terminated CString.
+        let res =
+            decode_and_free(unsafe { totaldrop_win_validate_server_url_json(c_url.as_ptr()) })?;
+        assert_strict_four_field_error(&res, "bad_server", Some("errorBadServer"))?;
+    }
     Ok(())
 }

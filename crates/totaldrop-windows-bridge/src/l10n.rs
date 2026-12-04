@@ -405,21 +405,63 @@ pub fn sanitize_peer_filename(name: &str) -> String {
 
 /// Sanitizes an incoming plain-text transfer for safe WinUI 3 display (`#313`,
 /// `#326`), naming hidden control/bidi code points and capping screen layout at
-/// [`MAX_SHOWN_TEXT_CHARS`] characters.
+/// [`MAX_SHOWN_TEXT_CHARS`] characters in a single bounded pass (avoiding
+/// multi-megabyte intermediate allocations and never slicing `<U+XXXX>` tokens).
 #[must_use]
 pub fn sanitize_peer_text(text: &str) -> SanitizedPeerText {
-    let revealed = totaldrop_l10n::reveal_text(text);
-    let normalized_crlf = text.replace("\r\n", "\n");
-    let has_hidden_controls = revealed != normalized_crlf;
-    let mut display_text = String::new();
+    let mut display_text = String::with_capacity(text.len().min(MAX_SHOWN_TEXT_CHARS));
+    let mut shown_chars: usize = 0;
     let mut shortened = false;
-    for (idx, ch) in revealed.chars().enumerate() {
-        if idx >= MAX_SHOWN_TEXT_CHARS {
-            shortened = true;
-            break;
+    let mut has_hidden_controls = false;
+    let mut iter = text.chars().peekable();
+
+    while let Some(ch) = iter.next() {
+        // Match `totaldrop_l10n::reveal_text`: `\r\n` normalizes to `\n`,
+        // `\n` and `\t` stay literal, while lone `\r` and any `is_hidden(ch)`
+        // are named as `<U+XXXX>`.
+        if ch == '\r' && iter.peek() == Some(&'\n') {
+            let _ = iter.next();
+            if !shortened && shown_chars < MAX_SHOWN_TEXT_CHARS {
+                display_text.push('\n');
+                shown_chars = shown_chars.saturating_add(1);
+            } else {
+                shortened = true;
+                if has_hidden_controls {
+                    break;
+                }
+            }
+            continue;
         }
-        display_text.push(ch);
+        let is_plain_allowed = ch == '\n' || ch == '\t' || !totaldrop_l10n::is_hidden(ch);
+        if is_plain_allowed {
+            if !shortened && shown_chars < MAX_SHOWN_TEXT_CHARS {
+                display_text.push(ch);
+                shown_chars = shown_chars.saturating_add(1);
+            } else {
+                shortened = true;
+                if has_hidden_controls {
+                    break;
+                }
+            }
+        } else {
+            has_hidden_controls = true;
+            if !shortened {
+                let escaped = format!("<U+{:04X}>", u32::from(ch));
+                let esc_len = escaped.chars().count();
+                if shown_chars.saturating_add(esc_len) <= MAX_SHOWN_TEXT_CHARS {
+                    display_text.push_str(&escaped);
+                    shown_chars = shown_chars.saturating_add(esc_len);
+                } else {
+                    // Stop cleanly before emitting a half-truncated `<U+...` escape.
+                    shortened = true;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
     }
+
     SanitizedPeerText {
         display_text,
         shortened,
@@ -502,8 +544,13 @@ impl WindowsLocalizer {
         let strings = Strings::new(Domain::App, &locales, numeric_locale.as_ref());
         let resolved_region = region_tag
             .map(|r| r.trim().replace('_', "-"))
-            .filter(|r| !r.is_empty())
-            .or_else(|| raw_tags.first().cloned())
+            .filter(|r| !r.is_empty() && !r.chars().any(totaldrop_l10n::is_hidden))
+            .or_else(|| {
+                raw_tags
+                    .first()
+                    .filter(|r| !r.chars().any(totaldrop_l10n::is_hidden))
+                    .cloned()
+            })
             .unwrap_or_else(|| strings.tag().to_owned());
 
         let percent_numeric = totaldrop_l10n::locale::parse(&resolved_region)
@@ -587,7 +634,7 @@ impl WindowsLocalizer {
     }
 
     /// Formats a transfer progress ratio (`done` of `total` bytes) using
-    /// regional percent placement and floor rounding (`#483`).
+    /// cached regional percent placement and floor rounding (`#483`).
     #[must_use]
     pub fn format_percent(&self, done: u64, total: u64) -> RegionalPercent {
         let whole = whole_percent(done, total);
