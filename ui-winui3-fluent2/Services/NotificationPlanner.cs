@@ -175,6 +175,14 @@ public static class NotificationPlanner
                     title = NonEmptyOr(localizer.ReceiveTextDone, AppTitle);
                     body = ResolveSize(input, localizer);
                 }
+                else if (!input.IsText && input.FilesOk == 0 && input.FilesFailed > 0)
+                {
+                    title = AppTitle;
+                    string failedBody = localizer.FormatMessage(
+                        "sendSomeFailed",
+                        MessageArg.FromCount("count", input.FilesFailed));
+                    body = NonEmptyOr(failedBody, localizer.ErrorOther);
+                }
                 else if (!input.IsText && input.Role == TransferRole.Send)
                 {
                     title = NonEmptyOr(localizer.SendDone, AppTitle);

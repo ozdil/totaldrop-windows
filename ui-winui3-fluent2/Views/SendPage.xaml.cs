@@ -144,9 +144,11 @@ public sealed partial class SendPage : Page
         ViewModel.Mode = SendInputMode.Text;
     }
 
+    private bool _isPickerOpen;
+
     private void OnCardDragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (ViewModel.Phase == SendPhase.Idle && e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
         }
@@ -154,62 +156,26 @@ public sealed partial class SendPage : Page
 
     private async void OnCardDrop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (ViewModel.Phase != SendPhase.Idle || !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;
         }
 
-        IReadOnlyList<IStorageItem> items;
+        DragOperationDeferral deferral = e.GetDeferral();
         try
         {
-            items = await e.DataView.GetStorageItemsAsync();
-        }
-        catch (Exception)
-        {
-            // Ignore transient WinRT drag-and-drop shell failures.
-            return;
-        }
-
-        List<string> rawPaths = new(items.Count);
-        foreach (IStorageItem item in items)
-        {
-            if (!string.IsNullOrWhiteSpace(item.Path))
+            IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
+            if (ViewModel.Phase != SendPhase.Idle)
             {
-                rawPaths.Add(item.Path);
+                return;
             }
-        }
 
-        if (rawPaths.Count > 0 && ViewModel.TryAddRawPaths(rawPaths))
-        {
-            _ = MeasurePendingDirectoriesAsync();
-        }
-    }
-
-    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
-    {
-        FileOpenPicker picker = new();
-        picker.FileTypeFilter.Add("*");
-        InitializePickerWindow(picker);
-
-        IReadOnlyList<StorageFile> picked;
-        try
-        {
-            picked = await picker.PickMultipleFilesAsync();
-        }
-        catch (Exception)
-        {
-            // Ignore transient WinRT file picker failures.
-            return;
-        }
-
-        if (picked is { Count: > 0 })
-        {
-            List<string> rawPaths = new(picked.Count);
-            foreach (StorageFile file in picked)
+            List<string> rawPaths = new(items.Count);
+            foreach (IStorageItem item in items)
             {
-                if (!string.IsNullOrWhiteSpace(file.Path))
+                if (!string.IsNullOrWhiteSpace(item.Path))
                 {
-                    rawPaths.Add(file.Path);
+                    rawPaths.Add(item.Path);
                 }
             }
 
@@ -218,31 +184,98 @@ public sealed partial class SendPage : Page
                 _ = MeasurePendingDirectoriesAsync();
             }
         }
+        catch (Exception)
+        {
+            // Ignore transient WinRT drag-and-drop shell failures.
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
+    {
+        if (_isPickerOpen || ViewModel.Phase != SendPhase.Idle)
+        {
+            return;
+        }
+
+        _isPickerOpen = true;
+        try
+        {
+            FileOpenPicker picker = new();
+            picker.FileTypeFilter.Add("*");
+            InitializePickerWindow(picker);
+
+            IReadOnlyList<StorageFile> picked = await picker.PickMultipleFilesAsync();
+            if (ViewModel.Phase != SendPhase.Idle)
+            {
+                return;
+            }
+
+            if (picked is { Count: > 0 })
+            {
+                List<string> rawPaths = new(picked.Count);
+                foreach (StorageFile file in picked)
+                {
+                    if (!string.IsNullOrWhiteSpace(file.Path))
+                    {
+                        rawPaths.Add(file.Path);
+                    }
+                }
+
+                if (rawPaths.Count > 0 && ViewModel.TryAddRawPaths(rawPaths))
+                {
+                    _ = MeasurePendingDirectoriesAsync();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore transient WinRT file picker failures.
+        }
+        finally
+        {
+            _isPickerOpen = false;
+        }
     }
 
     private async void OnAddFolderClick(object sender, RoutedEventArgs e)
     {
-        FolderPicker picker = new();
-        picker.FileTypeFilter.Add("*");
-        InitializePickerWindow(picker);
+        if (_isPickerOpen || ViewModel.Phase != SendPhase.Idle)
+        {
+            return;
+        }
 
-        StorageFolder? folder;
+        _isPickerOpen = true;
         try
         {
-            folder = await picker.PickSingleFolderAsync();
+            FolderPicker picker = new();
+            picker.FileTypeFilter.Add("*");
+            InitializePickerWindow(picker);
+
+            StorageFolder? folder = await picker.PickSingleFolderAsync();
+            if (ViewModel.Phase != SendPhase.Idle)
+            {
+                return;
+            }
+
+            if (folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
+            {
+                if (ViewModel.TryAddRawPaths(new[] { folder.Path }))
+                {
+                    _ = MeasurePendingDirectoriesAsync();
+                }
+            }
         }
         catch (Exception)
         {
             // Ignore transient WinRT folder picker failures.
-            return;
         }
-
-        if (folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
+        finally
         {
-            if (ViewModel.TryAddRawPaths(new[] { folder.Path }))
-            {
-                _ = MeasurePendingDirectoriesAsync();
-            }
+            _isPickerOpen = false;
         }
     }
 

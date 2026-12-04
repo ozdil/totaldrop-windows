@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
@@ -28,7 +27,7 @@ namespace TotalDrop.WinUI;
 /// Configures <see cref="MicaBackdrop"/> with <see cref="DesktopAcrylicBackdrop"/>
 /// fallback, custom <c>TitleBar</c>, live Windows System Accent Color and High
 /// Contrast adaptation, and reduced-motion gating (<c>UISettings.AnimationsEnabled</c>)
-/// per ADR 0016 and <c>docs/tasarim.md</c>.
+/// per ADR 0016 and <c>totaldrop-core/docs/design.md</c>.
 /// </summary>
 public sealed partial class MainWindow : Window, INotifyPropertyChanged
 {
@@ -155,6 +154,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         // Live theme, Accent Color, High Contrast, and OS motion/effects listeners without restart (ADR 0016).
         _uiSettings.ColorValuesChanged += OnSystemColorsChanged;
         _uiSettings.AdvancedEffectsEnabledChanged += OnSystemEffectsChanged;
+        _uiSettings.AnimationsEnabledChanged += OnSystemAnimationsEnabledChanged;
         _accessibilitySettings.HighContrastChanged += OnHighContrastChanged;
         Activated += OnWindowActivated;
         RootShellGrid.ActualThemeChanged += OnRootActualThemeChanged;
@@ -410,6 +410,42 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         PollActiveSessionsOnce();
     }
 
+    private void FailSendSessionOnPollError(ulong sendSid, string technicalEnglish)
+    {
+        if (ContentFrame.Content is SendPage loadedSend)
+        {
+            loadedSend.DismissCancelDialog();
+        }
+
+        ShutdownSessionHandle(sendSid);
+        SendVm.ActiveSessionId = 0;
+        if (SendVm.IsTransferRunning)
+        {
+            SendVm.ApplySessionEvent(new SessionEventDto(
+                Event: "failed",
+                Summary: Strings.ErrorOther,
+                TechnicalEnglish: technicalEnglish));
+        }
+    }
+
+    private void FailReceiveSessionOnPollError(ulong recvSid, string technicalEnglish)
+    {
+        if (ContentFrame.Content is ReceivePage loadedRecv)
+        {
+            loadedRecv.DismissCancelDialog();
+        }
+
+        ShutdownSessionHandle(recvSid);
+        ReceiveVm.ActiveSessionId = 0;
+        if (ReceiveVm.IsTransferRunning)
+        {
+            ReceiveVm.ApplySessionEvent(new SessionEventDto(
+                Event: "failed",
+                Summary: Strings.ErrorOther,
+                TechnicalEnglish: technicalEnglish));
+        }
+    }
+
     private void PollActiveSessionsOnce()
     {
         if (_isClosed)
@@ -425,20 +461,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             {
                 if (!NativeBridge.TryPollSessionEvents(sendSid, out List<SessionEventDto> sendEvents, out BridgeErrorDto? sendErr))
                 {
-                    if (ContentFrame.Content is SendPage loadedSend)
-                    {
-                        loadedSend.DismissCancelDialog();
-                    }
-
-                    DestroySessionHandleOnly(sendSid);
-                    SendVm.ActiveSessionId = 0;
-                    if (SendVm.IsTransferRunning)
-                    {
-                        SendVm.ApplySessionEvent(new SessionEventDto(
-                            Event: "failed",
-                            Summary: Strings.ErrorOther,
-                            TechnicalEnglish: sendErr?.Message ?? "send session poll failed"));
-                    }
+                    FailSendSessionOnPollError(sendSid, sendErr?.Message ?? "send session poll failed");
                 }
                 else
                 {
@@ -465,20 +488,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             {
                 if (!NativeBridge.TryPollSessionEvents(recvSid, out List<SessionEventDto> recvEvents, out BridgeErrorDto? recvErr))
                 {
-                    if (ContentFrame.Content is ReceivePage loadedRecv)
-                    {
-                        loadedRecv.DismissCancelDialog();
-                    }
-
-                    DestroySessionHandleOnly(recvSid);
-                    ReceiveVm.ActiveSessionId = 0;
-                    if (ReceiveVm.IsTransferRunning)
-                    {
-                        ReceiveVm.ApplySessionEvent(new SessionEventDto(
-                            Event: "failed",
-                            Summary: Strings.ErrorOther,
-                            TechnicalEnglish: recvErr?.Message ?? "receive session poll failed"));
-                    }
+                    FailReceiveSessionOnPollError(recvSid, recvErr?.Message ?? "receive session poll failed");
                 }
                 else
                 {
@@ -509,6 +519,37 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
         catch (DllNotFoundException)
         {
+            if (SendVm.ActiveSessionId != 0 || SendVm.IsTransferRunning)
+            {
+                FailSendSessionOnPollError(SendVm.ActiveSessionId, "totaldrop_windows_ffi.dll not available");
+            }
+
+            if (ReceiveVm.ActiveSessionId != 0 || ReceiveVm.IsTransferRunning)
+            {
+                FailReceiveSessionOnPollError(ReceiveVm.ActiveSessionId, "totaldrop_windows_ffi.dll not available");
+            }
+
+            OnTransferLifecycleChanged();
+            NotifyActivePageKoseAnimation();
+            StopSessionPolling();
+        }
+        catch (Exception ex)
+        {
+            string reason = string.IsNullOrWhiteSpace(ex.Message)
+                ? ex.GetType().Name
+                : $"{ex.GetType().Name}: {ex.Message}";
+            if (SendVm.ActiveSessionId != 0 || SendVm.IsTransferRunning)
+            {
+                FailSendSessionOnPollError(SendVm.ActiveSessionId, reason);
+            }
+
+            if (ReceiveVm.ActiveSessionId != 0 || ReceiveVm.IsTransferRunning)
+            {
+                FailReceiveSessionOnPollError(ReceiveVm.ActiveSessionId, reason);
+            }
+
+            OnTransferLifecycleChanged();
+            NotifyActivePageKoseAnimation();
             StopSessionPolling();
         }
     }
@@ -558,6 +599,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         _uiSettings.ColorValuesChanged -= OnSystemColorsChanged;
         _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemEffectsChanged;
+        _uiSettings.AnimationsEnabledChanged -= OnSystemAnimationsEnabledChanged;
         _accessibilitySettings.HighContrastChanged -= OnHighContrastChanged;
         Activated -= OnWindowActivated;
         RootShellGrid.ActualThemeChanged -= OnRootActualThemeChanged;
@@ -860,6 +902,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
         SyncRouterAnimationsEnabled();
         RefreshBrandMarkVisual();
+        NotifyActivePageKoseAnimation();
     }
 
     private void OnRootActualThemeChanged(FrameworkElement sender, object args)
@@ -915,12 +958,20 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
                 SyncRouterAnimationsEnabled();
                 RefreshBrandMarkVisual();
+                NotifyActivePageKoseAnimation();
             });
         }
         catch (Exception)
         {
             // Ignore shutdown races if the DispatcherQueue has already closed.
         }
+    }
+
+    private void OnSystemAnimationsEnabledChanged(
+        UISettings sender,
+        UISettingsAnimationsEnabledChangedEventArgs args)
+    {
+        OnSystemEffectsChanged(sender, args);
     }
 
     private void OnHighContrastChanged(AccessibilitySettings sender, object args)
@@ -1353,6 +1404,13 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         switch (decision.Decision)
         {
             case "navigate_send_files" when decision.Paths is { Length: > 0 } paths:
+                if (IsWindowBusy())
+                {
+                    BusyNoticeMessage = Strings.ShareBusy;
+                    IsBusyNoticeOpen = true;
+                    break;
+                }
+
                 IsBusyNoticeOpen = false;
                 PrepareSendForIncomingActivation();
                 _ = SendVm.TryAddRawPaths(paths);
@@ -1361,6 +1419,13 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 break;
 
             case "navigate_send_text" when !string.IsNullOrEmpty(decision.RawText):
+                if (IsWindowBusy())
+                {
+                    BusyNoticeMessage = Strings.ShareBusy;
+                    IsBusyNoticeOpen = true;
+                    break;
+                }
+
                 IsBusyNoticeOpen = false;
                 PrepareSendForIncomingActivation();
                 SendVm.ApplyPastedText(decision.RawText, fromClipboardShortcut: false);
@@ -1368,6 +1433,13 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 break;
 
             case "navigate_receive_code" when decision.Code is not null:
+                if (IsWindowBusy())
+                {
+                    BusyNoticeMessage = string.IsNullOrEmpty(Strings.LinkBusy) ? Strings.ShareBusy : Strings.LinkBusy;
+                    IsBusyNoticeOpen = true;
+                    break;
+                }
+
                 IsBusyNoticeOpen = false;
                 PrepareReceiveForIncomingActivation();
                 NavigateToReceive();
@@ -1375,6 +1447,13 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 break;
 
             case "switch_screen" when !string.IsNullOrEmpty(decision.Screen):
+                if (IsWindowBusy())
+                {
+                    BusyNoticeMessage = Strings.ShareBusy;
+                    IsBusyNoticeOpen = true;
+                    break;
+                }
+
                 IsBusyNoticeOpen = false;
                 ApplyScreenSwitch(decision.Screen);
                 break;
@@ -1451,13 +1530,23 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             if (content.Contains(StandardDataFormats.Text))
             {
                 string pasted = await content.GetTextAsync();
+                if (IsWindowBusy() || SendVm.Phase != SendPhase.Idle)
+                {
+                    return;
+                }
+
                 SendVm.ApplyPastedText(pasted, fromClipboardShortcut: true);
                 return;
             }
         }
-        catch (COMException)
+        catch (Exception)
         {
-            // Ignore transient Win32 clipboard lock (CLIPBRD_E_CANT_OPEN).
+            // Ignore transient Win32/WinRT clipboard lock or access failures.
+        }
+
+        if (IsWindowBusy() || SendVm.Phase != SendPhase.Idle)
+        {
+            return;
         }
 
         SendVm.ApplyPastedText(string.Empty, fromClipboardShortcut: true);
