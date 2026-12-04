@@ -51,6 +51,14 @@ type TestResult = Result<(), Box<dyn StdError>>;
 /// with concurrent loopback session tests (read lock) inside the same process.
 static SHUTDOWN_GATE: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::new(()));
 
+fn lock_shutdown_read() -> std::sync::RwLockReadGuard<'static, ()> {
+    SHUTDOWN_GATE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock_shutdown_write() -> std::sync::RwLockWriteGuard<'static, ()> {
+    SHUTDOWN_GATE.write().unwrap_or_else(|e| e.into_inner())
+}
+
 static TEST_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -689,7 +697,7 @@ async fn run_fault_sender(
 
 #[test]
 fn loopback_file_transfer_nested_dir_no_clobber_and_ipv6() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let tmp = TempDirGuard::new("files")?;
 
@@ -879,7 +887,7 @@ fn loopback_file_transfer_nested_dir_no_clobber_and_ipv6() -> TestResult {
 
 #[test]
 fn loopback_plain_text_unicode_bidi_sanitization_and_zero_disk_writes() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let raw_text = "Merhaba 🌍\r\nsecret\u{202E}fdp.exe\u{200D}ok";
 
@@ -982,7 +990,7 @@ fn loopback_plain_text_unicode_bidi_sanitization_and_zero_disk_writes() -> TestR
 
 #[test]
 fn loopback_privacy_mode_relay_transfer_and_relay_drop_error() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let relay = MockRelay::start(RelayMode::Normal)?;
 
@@ -1076,7 +1084,7 @@ fn loopback_privacy_mode_relay_transfer_and_relay_drop_error() -> TestResult {
 
 #[test]
 fn loopback_offer_decline_and_throttled_active_cancel() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let en = c_str("en-US")?;
     let cfg = c_str(&make_cfg_json(&srv.url, "", false))?;
@@ -1161,8 +1169,8 @@ fn loopback_offer_decline_and_throttled_active_cancel() -> TestResult {
     let accept2_rc = unsafe { totaldrop_win_receive_accept_files(r2, dest_c.as_ptr()) };
     assert_eq!(accept2_rc, FFI_OK);
 
-    // Wait briefly so transfer is mid-flight, then cancel receiver.
-    std::thread::sleep(Duration::from_millis(60));
+    // Wait deterministically until sender enters active transfer streaming, then cancel receiver.
+    let _ = wait_for_event(s2, &mut s2_evs, "progress", Duration::from_secs(15))?;
     assert_eq!(totaldrop_win_session_cancel(r2), FFI_OK);
     let r2_fail = wait_for_event(r2, &mut r2_evs, "failed", Duration::from_secs(15))?;
     assert_eq!(
@@ -1176,7 +1184,7 @@ fn loopback_offer_decline_and_throttled_active_cancel() -> TestResult {
 
 #[test]
 fn loopback_error_taxonomy_wrong_code_nameplate_bad_server_and_destinations() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let de = c_str("de-DE")?;
     let en = c_str("en-US")?;
@@ -1474,7 +1482,7 @@ fn loopback_error_taxonomy_wrong_code_nameplate_bad_server_and_destinations() ->
 
 #[test]
 fn loopback_fault_injection_text_damaged_blake3_invalid_utf8_and_aead_tamper() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let cfg = c_str(&make_cfg_json(&srv.url, "", false))?;
     let en = c_str("en-US")?;
@@ -1556,7 +1564,7 @@ fn loopback_fault_injection_text_damaged_blake3_invalid_utf8_and_aead_tamper() -
 
 #[test]
 fn shutdown_drains_active_sessions_within_bound_and_remains_reusable() -> TestResult {
-    let _guard = SHUTDOWN_GATE.write().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_write();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let cfg = c_str(&make_cfg_json(&srv.url, "", false))?;
     let en = c_str("en-US")?;
@@ -1619,7 +1627,7 @@ fn read_only_destination_emits_storage_permission_error_on_unix() -> TestResult 
             return Ok(());
         }
 
-        let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+        let _guard = lock_shutdown_read();
         let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
         let cfg = c_str(&make_cfg_json(&srv.url, "", false))?;
         let en = c_str("en-US")?;
@@ -1710,7 +1718,7 @@ impl LoopbackCanary {
 
 #[test]
 fn malformed_relay_urls_fail_offline_before_contacting_rendezvous_canary() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let canary = LoopbackCanary::start()?;
     let tmp = TempDirGuard::new("bad-relay")?;
     let src_file = tmp.path().join("payload.txt");
@@ -2043,7 +2051,7 @@ fn run_count_parity_loopback(
 
 #[test]
 fn loopback_code_ready_matches_offer_ready_for_nested_directory() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let tmp = TempDirGuard::new("parity-nested")?;
 
@@ -2142,7 +2150,7 @@ fn loopback_code_ready_matches_offer_ready_for_nested_directory() -> TestResult 
 
 #[test]
 fn loopback_code_ready_matches_offer_ready_for_empty_directories_and_files() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let tmp = TempDirGuard::new("parity-empty-dirs")?;
 
@@ -2235,7 +2243,7 @@ fn loopback_code_ready_matches_offer_ready_for_empty_directories_and_files() -> 
 fn loopback_code_ready_matches_offer_ready_with_skipped_symlinks_on_unix() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let tmp = TempDirGuard::new("parity-symlinks")?;
 
@@ -2329,7 +2337,7 @@ fn loopback_code_ready_matches_offer_ready_with_skipped_symlinks_on_unix() -> Te
 
 #[test]
 fn loopback_code_ready_matches_offer_ready_for_single_file() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let srv = MockRendezvous::start("127.0.0.1:0", RendezvousFault::None)?;
     let tmp = TempDirGuard::new("parity-single")?;
 
@@ -2362,7 +2370,7 @@ fn loopback_code_ready_matches_offer_ready_for_single_file() -> TestResult {
 
 #[test]
 fn receive_connect_start_bounds_unknown_word_and_sanitizes_technical_english() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let cfg = c_str(&make_cfg_json("ws://127.0.0.1:4000", "", false))?;
     let en = c_str("en-US")?;
 
@@ -2408,7 +2416,7 @@ fn receive_connect_start_bounds_unknown_word_and_sanitizes_technical_english() -
 
 #[test]
 fn send_files_start_rejects_bad_rendezvous_url_before_disk_scan() -> TestResult {
-    let _guard = SHUTDOWN_GATE.read().map_err(|_| "lock poisoned")?;
+    let _guard = lock_shutdown_read();
     let en = c_str("en-US")?;
     let missing_path = std::env::temp_dir().join(format!(
         "totaldrop-nonexistent-early-url-check-{}.bin",
