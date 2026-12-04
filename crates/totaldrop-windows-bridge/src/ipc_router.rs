@@ -436,6 +436,14 @@ pub fn decode_ndjson_stream(stream: &str) -> Result<Vec<WinUiBridgeMessage>, Act
     Ok(out)
 }
 
+/// Upper bound on queued [`WinUiBridgeMessage`] snapshots retained in
+/// [`WinUiWindowRouter::outbox`] before oldest messages are evicted.
+pub const MAX_OUTBOX_MESSAGES: usize = 256;
+
+/// Maximum retained `Vec` capacity in [`WinUiWindowRouter::outbox`] after
+/// draining.
+const MAX_RETAINED_OUTBOX_CAP: usize = 64;
+
 /// Stateful single-window coordinator and Named Pipe IPC router for WinUI 3
 /// (`MainWindow`).
 #[derive(Debug)]
@@ -478,6 +486,29 @@ impl WinUiWindowRouter {
             decoder: IpcFrameDecoder::new(),
             outbox: vec![initial_bundle, initial_mark],
         }
+    }
+
+    fn push_outbox(&mut self, msg: WinUiBridgeMessage) {
+        if matches!(
+            msg,
+            WinUiBridgeMessage::TransferEvent(TransferViewEvent::Progress { .. })
+        ) && let Some(last) = self.outbox.last_mut()
+            && matches!(
+                last,
+                WinUiBridgeMessage::TransferEvent(TransferViewEvent::Progress { .. })
+            )
+        {
+            *last = msg;
+            return;
+        }
+        if self.outbox.len() >= MAX_OUTBOX_MESSAGES {
+            let excess = self
+                .outbox
+                .len()
+                .saturating_sub(MAX_OUTBOX_MESSAGES.saturating_sub(1));
+            self.outbox.drain(..excess);
+        }
+        self.outbox.push(msg);
     }
 
     /// Windows Terminal Services session ID owning this router's Named Pipe.
@@ -531,7 +562,7 @@ impl WinUiWindowRouter {
             self.activity.is_transferring(),
             self.windows_animations_enabled,
         );
-        self.outbox.push(mark.clone());
+        self.push_outbox(mark.clone());
         mark
     }
 
@@ -544,7 +575,7 @@ impl WinUiWindowRouter {
             self.activity.is_transferring(),
             self.windows_animations_enabled,
         );
-        self.outbox.push(mark.clone());
+        self.push_outbox(mark.clone());
         mark
     }
 
@@ -556,7 +587,7 @@ impl WinUiWindowRouter {
         let msg = WinUiBridgeMessage::UiBundleReady(Box::new(
             self.localizer.ui_bundle(&self.app_version),
         ));
-        self.outbox.push(msg.clone());
+        self.push_outbox(msg.clone());
         msg
     }
 
@@ -622,8 +653,7 @@ impl WinUiWindowRouter {
             }
         };
 
-        self.outbox
-            .push(WinUiBridgeMessage::RouteDecision(decision.clone()));
+        self.push_outbox(WinUiBridgeMessage::RouteDecision(decision.clone()));
         decision
     }
 
@@ -669,7 +699,7 @@ impl WinUiWindowRouter {
                 total_bytes: *total,
             };
             if !was_transferring {
-                self.outbox.push(WinUiBridgeMessage::mark_animation_state(
+                self.push_outbox(WinUiBridgeMessage::mark_animation_state(
                     true,
                     self.windows_animations_enabled,
                 ));
@@ -678,7 +708,7 @@ impl WinUiWindowRouter {
 
         let view_event = TransferViewEvent::from_core_event(event, &self.localizer);
         let msg = WinUiBridgeMessage::TransferEvent(view_event);
-        self.outbox.push(msg.clone());
+        self.push_outbox(msg.clone());
         msg
     }
 
@@ -708,14 +738,14 @@ impl WinUiWindowRouter {
         let was_transferring = self.activity.is_transferring();
         self.activity = WindowsActivityState::Idle;
         if was_transferring {
-            self.outbox.push(WinUiBridgeMessage::mark_animation_state(
+            self.push_outbox(WinUiBridgeMessage::mark_animation_state(
                 false,
                 self.windows_animations_enabled,
             ));
         }
         let localized = LocalizedTransferError::from_core_error(err, &self.localizer, is_sender);
         let msg = WinUiBridgeMessage::TransferFailed(localized);
-        self.outbox.push(msg.clone());
+        self.push_outbox(msg.clone());
         msg
     }
 
@@ -733,6 +763,9 @@ impl WinUiWindowRouter {
     pub fn drain_ndjson(&mut self) -> Result<String, ActivationError> {
         let encoded = encode_ndjson_batch(&self.outbox)?;
         self.outbox.clear();
+        if self.outbox.capacity() > MAX_RETAINED_OUTBOX_CAP {
+            self.outbox.shrink_to_fit();
+        }
         Ok(encoded)
     }
 }
@@ -758,6 +791,45 @@ mod tests {
             "expected oversized payload_buf capacity to shrink after large frame, got {}",
             decoder.payload_buf.capacity()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn router_outbox_coalesces_progress_bounds_growth_and_shrinks_on_drain()
+    -> Result<(), ActivationError> {
+        let loc = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let mut router = WinUiWindowRouter::new(1, loc, "0.1.0-beta.1", true);
+        let _ = router.drain_ndjson()?;
+
+        // Flood 10,000 progress updates: must coalesce into 1 animation mark + 1 progress event.
+        for done in 1..=10_000u64 {
+            let _ = router.on_core_event(Event::Progress {
+                done,
+                total: 10_000,
+            });
+        }
+        assert_eq!(router.pending_message_count(), 2);
+        let drained = router.drain_messages();
+        assert_eq!(drained.len(), 2);
+        assert!(matches!(
+            drained.last(),
+            Some(WinUiBridgeMessage::TransferEvent(
+                TransferViewEvent::Progress {
+                    done_bytes: 10_000,
+                    total_bytes: 10_000,
+                    ..
+                }
+            ))
+        ));
+
+        // Flood non-progress snapshots beyond MAX_OUTBOX_MESSAGES and verify cap + shrink.
+        for idx in 0..(MAX_OUTBOX_MESSAGES + 128) {
+            let _ = router.set_animations_enabled(idx % 2 == 0);
+        }
+        assert_eq!(router.pending_message_count(), MAX_OUTBOX_MESSAGES);
+        let _ = router.drain_ndjson()?;
+        assert_eq!(router.pending_message_count(), 0);
+        assert!(router.outbox.capacity() <= MAX_RETAINED_OUTBOX_CAP);
         Ok(())
     }
 }
