@@ -141,6 +141,7 @@ SPLIT_PAIRS: dict[str, tuple[str, str]] = {
     "T1-F19-04": ("T1-F19-04-part-a", "T1-F19-04-part-b"),
     "T2-F18-03": ("T2-F18-03-part-a", "T2-F18-03-part-b"),
     "T3-12": ("T3-12-part-a", "T3-12-part-b"),
+    "T3-22": ("T3-22-part-a", "T3-22-part-b"),
 }
 
 
@@ -237,6 +238,8 @@ def _run_cargo_test_target(target: str, tier_filter: str | None, raw_results: di
         if tid:
             if tid == "T2-F13-01":
                 tid = "T2-F13-01-part-a"
+            elif tid == "T3-22":
+                tid = "T3-22-part-a"
             status = "PASS" if m.group(2) == "ok" else "FAIL"
             raw_results[tid] = {"status": status, "suite": f"cargo:{target}", "detail": fn_name}
     if p.returncode != 0:
@@ -411,7 +414,7 @@ def _run_linux_devbox_m1_m3(
 
         record("T1-F15-01", t1_f15_01)
         record("T1-F15-02", t1_f15_02)
-        record("T3-22", t3_22)
+        record("T3-22-part-b", t3_22)
 
     if "M3" in active_ms:
         def t3_28() -> str:
@@ -432,10 +435,13 @@ def _run_linux_devbox_m1_m3(
 
             deny_txt = (REPO_ROOT / "deny.toml").read_text(encoding="utf-8")
             assert re.search(r"ignore\s*=\s*\[\s*\]", deny_txt), "deny.toml must keep ignore = []"
-            if shutil.which("cargo-deny"):
-                p_deny = _run(["cargo", "deny", "check"], cwd=REPO_ROOT)
-                if p_deny.returncode != 0:
-                    raise AssertionError(f"cargo deny check failed:\n{p_deny.stdout}\n{p_deny.stderr}")
+            if not shutil.which("cargo-deny"):
+                raise AssertionError(
+                    "cargo-deny is required for T3-28 supply-chain audit but was not found on PATH"
+                )
+            p_deny = _run(["cargo", "deny", "check"], cwd=REPO_ROOT)
+            if p_deny.returncode != 0:
+                raise AssertionError(f"cargo deny check failed:\n{p_deny.stdout}\n{p_deny.stderr}")
 
             p_gl = _run(
                 [

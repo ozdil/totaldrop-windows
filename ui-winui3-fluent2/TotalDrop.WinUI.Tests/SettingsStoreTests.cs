@@ -8,6 +8,7 @@ using Xunit;
 
 namespace TotalDrop.WinUI.Tests;
 
+[Collection("FfiShutdown")]
 public sealed class SettingsStoreTests
 {
     private sealed class TempSettingsDir : IDisposable
@@ -189,6 +190,24 @@ public sealed class SettingsStoreTests
     [Fact]
     public async Task Tier5_SettingsStore_SymlinkOversizeHostileJsonEmptyOverridesFallbackAndConcurrency()
     {
+        static bool TryCreateSymlink(Action createAction)
+        {
+            try
+            {
+                createAction();
+                return true;
+            }
+            catch (Exception ex) when (
+                OperatingSystem.IsWindows()
+                && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
+                && ex is UnauthorizedAccessException or IOException)
+            {
+                // Unprivileged local Windows shells without Developer Mode lack SeCreateSymbolicLinkPrivilege.
+                // Linux and Windows CI runners strictly enforce these symlink assertions.
+                return false;
+            }
+        }
+
         // 1. Symlink settings.json -> ignored and replaced with defaults.
         using (TempSettingsDir tmpSym = new("tier5-symlink"))
         {
@@ -196,11 +215,32 @@ public sealed class SettingsStoreTests
             File.WriteAllText(
                 targetFile,
                 "{\"rendezvous_server\":\"ws://127.0.0.1:4400\",\"privacy_relay_only\":true}");
-            File.CreateSymbolicLink(Path.Combine(tmpSym.Path, "settings.json"), targetFile);
+            if (TryCreateSymlink(() => File.CreateSymbolicLink(Path.Combine(tmpSym.Path, "settings.json"), targetFile)))
+            {
+                SettingsStore store = new(tmpSym.Path);
+                Assert.Equal(SettingsStore.DefaultRendezvousServer, store.Current.RendezvousServer);
+                Assert.False(store.Current.PrivacyRelayOnly);
+            }
+        }
 
-            SettingsStore store = new(tmpSym.Path);
-            Assert.Equal(SettingsStore.DefaultRendezvousServer, store.Current.RendezvousServer);
-            Assert.False(store.Current.PrivacyRelayOnly);
+        // 1b. Symlink/junction parent directory -> ignored on Load and rejected on TrySaveAtomic.
+        using (TempSettingsDir tmpDirSym = new("tier5-dir-symlink"))
+        {
+            string realDir = Path.Combine(tmpDirSym.Path, "real-target");
+            Directory.CreateDirectory(realDir);
+            string realSettings = Path.Combine(realDir, "settings.json");
+            File.WriteAllText(
+                realSettings,
+                "{\"rendezvous_server\":\"ws://127.0.0.1:4400\",\"privacy_relay_only\":true}");
+            string linkDir = Path.Combine(tmpDirSym.Path, "linked-dir");
+            if (TryCreateSymlink(() => Directory.CreateSymbolicLink(linkDir, realDir)))
+            {
+                SettingsStore store = new(linkDir);
+                Assert.Equal(SettingsStore.DefaultRendezvousServer, store.Current.RendezvousServer);
+                Assert.False(store.Current.PrivacyRelayOnly);
+                Assert.False(store.TrySaveAtomic(SettingsStore.CreateDefaultConfig()));
+                Assert.Contains("ws://127.0.0.1:4400", File.ReadAllText(realSettings), StringComparison.Ordinal);
+            }
         }
 
         // 2. Oversized (> 65_536 bytes) settings.json -> falls back to defaults.
@@ -248,9 +288,12 @@ public sealed class SettingsStoreTests
             Assert.Equal(string.Empty, store.Current.StunServer);
         }
 
-        // 5. Tightened HasBasicWebSocketScheme design-time fallback enforces ws:// loopback-only & valid authority/port.
+        // 5. Tightened HasBasicWebSocketScheme design-time fallback enforces lowercase scheme, ws:// loopback-only & valid authority/port.
         string[] fallbackReject =
         [
+            "WSS://example.test",
+            "WS://127.0.0.1:4400",
+            "WsS://example.test:443",
             "ws://evil.example:4000",
             "ws://192.168.1.5:4000",
             "ws://[2001:db8::1]:4000",

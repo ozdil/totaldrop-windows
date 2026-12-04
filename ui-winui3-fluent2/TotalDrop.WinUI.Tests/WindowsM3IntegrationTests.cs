@@ -16,6 +16,7 @@ namespace TotalDrop.WinUI.Tests;
 /// Never falsely pass on Linux: every test explicitly asserts <see cref="OperatingSystem.IsWindows"/>.
 /// </summary>
 [Trait("Category", "WindowsCI")]
+[Collection("FfiShutdown")]
 public sealed class WindowsM3IntegrationTests
 {
     private sealed class RecordingShareLifecycle : IShareOperationLifecycle

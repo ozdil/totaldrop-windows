@@ -834,14 +834,23 @@ if (`$env:RUSTFLAGS -ne '-C debuginfo=2') {
             "PE32+ oracle and dumpbin.exe corroborated hardening, +crt-static, and M1 exports"
         }
 
-        # T1-F05-05: AppxSignature.p7x CN=TotalDrop + SHA-256 + SHA256SUMS + zero key residue
+        # T1-F05-05: AppxSignature.p7x matches manifest Identity/@Publisher + SHA-256 + SHA256SUMS + zero key residue
         Invoke-E2ETest "T1-F05-05" {
+            $manifestPath = Join-Path $RepoRoot "target-x86_64\Package.x64.appxmanifest"
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+                throw "Missing manifest at $manifestPath"
+            }
+            [xml]$manifestXml = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8
+            $expectedPublisher = [string]$manifestXml.Package.Identity.Publisher
+            if ([string]::IsNullOrWhiteSpace($expectedPublisher)) {
+                throw "Package.x64.appxmanifest Identity/@Publisher is empty"
+            }
             $sig = Get-AuthenticodeSignature -FilePath $MsixPath
             if ($null -eq $sig.SignerCertificate) {
                 throw "MSIX has no Authenticode signer certificate (status=$($sig.Status))"
             }
-            if ($sig.SignerCertificate.Subject -ne "CN=TotalDrop") {
-                throw "Unexpected Authenticode signer subject: $($sig.SignerCertificate.Subject)"
+            if ($sig.SignerCertificate.Subject -ne $expectedPublisher) {
+                throw "Unexpected Authenticode signer subject: '$($sig.SignerCertificate.Subject)' (expected '$expectedPublisher')"
             }
             if ($sig.SignerCertificate.SignatureAlgorithm.FriendlyName -notmatch 'sha256') {
                 throw "Unexpected Authenticode signature algorithm: $($sig.SignerCertificate.SignatureAlgorithm.FriendlyName)"
@@ -863,7 +872,7 @@ if (`$env:RUSTFLAGS -ne '-C debuginfo=2') {
                     $_.Extension -in @(".pfx", ".p12", ".cer", ".snk", ".key", ".pem", ".pvk", ".jks", ".keystore", ".pepk")
                 })
             if ($leaks.Count -gt 0) { throw "Signing key residue found in repo: $($leaks.FullName -join ', ')" }
-            "CN=TotalDrop SHA-256 signature, SHA256SUMS, and zero key residue verified"
+            "$expectedPublisher SHA-256 signature, SHA256SUMS, and zero key residue verified"
         }
 
         # T1-F06-04: OPC/MSIX validator + subplatforms/msix/x86_64/verify.sh

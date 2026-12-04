@@ -5,8 +5,18 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using TotalDrop.WinUI.Interop;
+using Xunit;
 
 namespace TotalDrop.WinUI.Tests;
+
+/// <summary>
+/// Serializes xUnit test classes that invoke process-global <see cref="NativeBridge.Shutdown"/>
+/// or share stateful FFI runtime resources.
+/// </summary>
+[CollectionDefinition("FfiShutdown", DisableParallelization = true)]
+public sealed class FfiShutdownCollection
+{
+}
 
 internal static class FfiResolver
 {
