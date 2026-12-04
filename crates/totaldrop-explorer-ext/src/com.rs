@@ -1482,13 +1482,15 @@ mod tests {
 
     static COM_UNIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Resets `MODULE_REF_COUNT` to `0` on drop while `COM_UNIT_TEST_LOCK` is
-    /// still held so an early `Err` return or unwinding assertion cannot leak
-    /// stale module references into the next serialized COM unit test.
+    /// Resets both `LIVE_OBJECT_COUNT` and `SERVER_LOCK_COUNT` to `0` on drop
+    /// while `COM_UNIT_TEST_LOCK` is still held so an early `Err` return or
+    /// unwinding assertion cannot leak stale live-object references or server
+    /// locks into the next serialized COM unit test.
     struct ModuleRefCleanupGuard;
     impl Drop for ModuleRefCleanupGuard {
         fn drop(&mut self) {
-            MODULE_REF_COUNT.store(0, Ordering::Release);
+            LIVE_OBJECT_COUNT.store(0, Ordering::Release);
+            SERVER_LOCK_COUNT.store(0, Ordering::Release);
         }
     }
 
