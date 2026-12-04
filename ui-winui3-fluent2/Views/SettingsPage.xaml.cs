@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -22,10 +21,11 @@ public sealed partial class SettingsPage : Page
     private bool _suppressPrivacyToggle;
     private ContentDialog? _activePrivacyDialog;
 
-    public SettingsViewModel ViewModel { get; private set; } = new();
+    public SettingsViewModel ViewModel { get; private set; } = SettingsViewModel.CreateDesignPlaceholder();
 
     public SettingsPage()
     {
+        NavigationCacheMode = NavigationCacheMode.Required;
         InitializeComponent();
         Unloaded += OnPageUnloaded;
     }
@@ -41,10 +41,49 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        DismissPrivacyDialog();
+    }
+
     public void DismissPrivacyDialog()
     {
         _activePrivacyDialog?.Hide();
         _activePrivacyDialog = null;
+    }
+
+    public async Task DismissPrivacyDialogAsync()
+    {
+        ContentDialog? dialog = _activePrivacyDialog;
+        if (dialog is null)
+        {
+            return;
+        }
+
+        TaskCompletionSource closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(ContentDialog sender, ContentDialogClosedEventArgs args) => closedTcs.TrySetResult();
+        dialog.Closed += OnClosed;
+        try
+        {
+            _activePrivacyDialog = null;
+            dialog.Hide();
+            await Task.WhenAny(closedTcs.Task, Task.Delay(250));
+        }
+        catch (Exception)
+        {
+            // Ignore transient WinUI dialog teardown errors.
+        }
+        finally
+        {
+            dialog.Closed -= OnClosed;
+        }
+    }
+
+    public void StopTrackingBindings()
+    {
+        DismissPrivacyDialog();
+        Bindings.StopTracking();
     }
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
@@ -143,6 +182,7 @@ public sealed partial class SettingsPage : Page
         ContentDialog dialog = new()
         {
             XamlRoot = XamlRoot,
+            FlowDirection = FlowDirection,
             Title = ViewModel.Strings.PrivacyModeConfirmTitle,
             Content = ViewModel.Strings.PrivacyModeConfirmBody,
             PrimaryButtonText = ViewModel.Strings.PrivacyModeTurnOn,
@@ -165,7 +205,7 @@ public sealed partial class SettingsPage : Page
                 SyncPrivacyToggleFromViewModel();
             }
         }
-        catch (COMException)
+        catch (Exception)
         {
             // Ignore dialog cancellation when another modal or window close raced.
             SyncPrivacyToggleFromViewModel();

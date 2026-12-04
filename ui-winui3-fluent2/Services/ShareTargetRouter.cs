@@ -180,11 +180,11 @@ public static class ShareTargetRouter
         try
         {
             lifecycle.ReportStarted();
-            ShareTargetInput input = await extractPayloadAsync().ConfigureAwait(false);
+            ShareTargetInput input = await extractPayloadAsync();
             lifecycle.ReportDataRetrieved();
             dataRetrieved = true;
             byte[] frame = BuildEnvelopeFrame(input, initiatorPid);
-            return await ingestFrameAsync(frame).ConfigureAwait(false);
+            return await ingestFrameAsync(frame);
         }
         catch (Exception ex)
         {
@@ -265,7 +265,7 @@ public static class ShareTargetRouter
         return IngestFrameAndFlushLocked(routerId, frame);
     }
 
-    private static byte[] BuildEnvelopeFrame(ShareTargetInput input, uint? initiatorPid)
+    public static byte[] BuildEnvelopeFrame(ShareTargetInput input, uint? initiatorPid)
     {
         if (input.StorageItemPaths is { Count: > 0 } paths)
         {
