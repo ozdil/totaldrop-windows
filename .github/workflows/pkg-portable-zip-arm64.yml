@@ -22,18 +22,32 @@ concurrency:
   group: pkg-portable-zip-arm64-${{ github.ref }}
   cancel-in-progress: "${{ !startsWith(github.ref, 'refs/tags/') }}"
 
+env:
+  PYTHONUTF8: "1"
+
 jobs:
   package:
     name: Build & Verify (portable-zip / arm64)
     runs-on: windows-11-arm
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify release tag ancestry on origin/main
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$COMMIT_SHA" origin/main || {
+            echo "::error::Release tag $REF_NAME ($COMMIT_SHA) must be an ancestor of origin/main."
+            exit 1
+          }
       - name: Setup Python 3.12 (arm64)
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -44,7 +58,7 @@ jobs:
         run: |
           sh subplatforms/portable-zip/arm64/build.sh --check-recipe
           sh subplatforms/portable-zip/arm64/verify.sh --check-recipe
-      - name: Stage deterministic sub-platform artifact & SHA256SUMS
+      - name: Stage deterministic recipe-verification archive & SHA256SUMS
         shell: bash
         env:
           SOURCE_DATE_EPOCH: "1760000000"
@@ -55,7 +69,7 @@ jobs:
           printf 'unit=%s\nsha=%s\n' "windows-portable-zip-arm64" "$GITHUB_SHA" >"$stage_dir/SOURCE_COMMIT.txt"
           sh subplatforms/portable-zip/arm64/build.sh --package-staged "$stage_dir" "$out_dir"
           sh subplatforms/portable-zip/arm64/verify.sh "$out_dir"
-      - name: Upload sub-platform artifact & SHA256SUMS
+      - name: Upload recipe-verification archive & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-portable-zip-arm64
@@ -63,8 +77,3 @@ jobs:
             ${{ runner.temp }}/dist-portable-zip-arm64/TotalDrop-0.1.0-beta.1-portable-arm64.zip
             ${{ runner.temp }}/dist-portable-zip-arm64/SHA256SUMS
           if-no-files-found: error
-      - name: Attest Sigstore OIDC build provenance on release tags
-        if: startsWith(github.ref, 'refs/tags/windows-portable-zip-arm64-v')
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/dist-portable-zip-arm64/TotalDrop-0.1.0-beta.1-portable-arm64.zip

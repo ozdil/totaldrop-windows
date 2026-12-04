@@ -905,6 +905,13 @@ def check_cross_arch_identity_parity(
                 disp_name = (direct_dns[0].text or "").strip()
                 if not disp_name:
                     errors.append(f"{label}: Properties/DisplayName must be non-empty")
+                else:
+                    try:
+                        _check_no_control_or_bidi(disp_name, f"{label} Properties/DisplayName")
+                    except ValueError as exc:
+                        errors.append(str(exc))
+                    if len(disp_name) > 256:
+                        errors.append(f"{label}: Properties/DisplayName exceeds 256 characters")
 
             doc_pds = root.findall(f".//{appx_ns}PublisherDisplayName")
             direct_pds = props.findall(f"{appx_ns}PublisherDisplayName")
@@ -917,6 +924,13 @@ def check_cross_arch_identity_parity(
                 pub_disp = (direct_pds[0].text or "").strip()
                 if not pub_disp:
                     errors.append(f"{label}: Properties/PublisherDisplayName must be non-empty")
+                else:
+                    try:
+                        _check_no_control_or_bidi(pub_disp, f"{label} Properties/PublisherDisplayName")
+                    except ValueError as exc:
+                        errors.append(str(exc))
+                    if len(pub_disp) > 256:
+                        errors.append(f"{label}: Properties/PublisherDisplayName exceeds 256 characters")
 
         _check_manifest_extensions(label, root, errors)
         extracted[arch] = {
@@ -1278,6 +1292,33 @@ def check_store_mode(
                     )
             except ET.ParseError as exc:
                 errors.append(f"ui-winui3-fluent2/TotalDrop.WinUI.csproj: invalid XML: {exc}")
+
+        ffi_lib_path = repo_root / "crates" / "totaldrop-windows-ffi" / "src" / "lib.rs"
+        if ffi_lib_path.is_file():
+            m_ffi_msix = re.search(
+                r'pub const MSIX_VERSION:\s*&str\s*=\s*"([^"]+)"',
+                ffi_lib_path.read_text(encoding="utf-8"),
+            )
+            expect_eq(
+                errors,
+                "crates/totaldrop-windows-ffi/src/lib.rs MSIX_VERSION",
+                m_ffi_msix.group(1) if m_ffi_msix else None,
+                effective_ver,
+            )
+
+        verifier_path = repo_root / "tools" / "verify-msix-artifact.py"
+        if verifier_path.is_file():
+            m_exp_msix = re.search(
+                r'^EXPECTED_MSIX_VERSION\s*=\s*"([^"]+)"',
+                verifier_path.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+            expect_eq(
+                errors,
+                "tools/verify-msix-artifact.py EXPECTED_MSIX_VERSION",
+                m_exp_msix.group(1) if m_exp_msix else None,
+                effective_ver,
+            )
 
     return (effective_ver, ident_name, publisher)
 
