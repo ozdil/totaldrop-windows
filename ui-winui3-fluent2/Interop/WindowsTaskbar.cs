@@ -83,6 +83,11 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
             //   9: SetProgressValue(HWND, ULONGLONG, ULONGLONG),
             //   10: SetProgressState(HWND, TBPFLAG).
             void** vtbl = *(void***)ptr;
+            if (vtbl == null)
+            {
+                return;
+            }
+
             delegate* unmanaged[Stdcall]<nint, nint, uint, int> setState =
                 (delegate* unmanaged[Stdcall]<nint, nint, uint, int>)vtbl[10];
             delegate* unmanaged[Stdcall]<nint, nint, ulong, ulong, int> setValue =
@@ -93,9 +98,12 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
                 _ = setValue(ptr, hwnd, snapshot.Completed, snapshot.Total);
             }
 
-            _ = setState(ptr, hwnd, (uint)snapshot.Mode);
-            _lastSnapshot = snapshot;
-            _hasAppliedSnapshot = true;
+            int hr = setState(ptr, hwnd, (uint)snapshot.Mode);
+            if (hr >= 0)
+            {
+                _lastSnapshot = snapshot;
+                _hasAppliedSnapshot = true;
+            }
         }
         catch (Exception)
         {
@@ -203,6 +211,12 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
 
             // Slot 3: ITaskbarList::HrInit().
             void** vtbl = *(void***)instance;
+            if (vtbl == null)
+            {
+                Marshal.Release(instance);
+                return 0;
+            }
+
             delegate* unmanaged[Stdcall]<nint, int> hrInit =
                 (delegate* unmanaged[Stdcall]<nint, int>)vtbl[3];
             hr = hrInit(instance);

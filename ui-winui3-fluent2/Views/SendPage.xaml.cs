@@ -148,24 +148,38 @@ public sealed partial class SendPage : Page
 
     private void OnCardDragOver(object sender, DragEventArgs e)
     {
-        if (ViewModel.Phase == SendPhase.Idle && e.DataView.Contains(StandardDataFormats.StorageItems))
-        {
-            e.AcceptedOperation = DataPackageOperation.Copy;
-        }
-    }
-
-    private async void OnCardDrop(object sender, DragEventArgs e)
-    {
-        if (ViewModel.Phase != SendPhase.Idle || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (ViewModel.Phase != SendPhase.Idle
+            || ViewModel.IsWindowBusyQuery?.Invoke() == true
+            || !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;
         }
 
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        if (e.DragUIOverride is not null && !string.IsNullOrEmpty(ViewModel.Strings.ExplorerSendWith))
+        {
+            e.DragUIOverride.Caption = ViewModel.Strings.ExplorerSendWith;
+            e.DragUIOverride.IsCaptionVisible = true;
+        }
+
+        e.Handled = true;
+    }
+
+    private async void OnCardDrop(object sender, DragEventArgs e)
+    {
+        if (ViewModel.Phase != SendPhase.Idle
+            || ViewModel.IsWindowBusyQuery?.Invoke() == true
+            || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        e.Handled = true;
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {
             IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
-            if (ViewModel.Phase != SendPhase.Idle)
+            if (ViewModel.Phase != SendPhase.Idle || ViewModel.IsWindowBusyQuery?.Invoke() == true)
             {
                 return;
             }

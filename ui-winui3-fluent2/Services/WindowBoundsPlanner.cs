@@ -54,6 +54,26 @@ public static class WindowBoundsPlanner
     }
 
     /// <summary>
+    /// Computes the DPI-scaled preferred minimum window size in physical pixels
+    /// for <c>OverlappedPresenter.PreferredMinimumWidth</c> /
+    /// <c>PreferredMinimumHeight</c>, optionally clamped inside
+    /// <paramref name="workArea"/> so compact displays never prevent resizing.
+    /// </summary>
+    public static (int Width, int Height) ComputeMinimumSize(double dpiScale, WindowRect? workArea = null)
+    {
+        double scale = NormalizeDpiScale(dpiScale);
+        int width = Math.Clamp((int)Math.Round(MinDipWidth * scale), MinDipWidth, MaxPhysicalWidth);
+        int height = Math.Clamp((int)Math.Round(MinDipHeight * scale), MinDipHeight, MaxPhysicalHeight);
+        if (workArea is WindowRect wa && wa.Width > 0 && wa.Height > 0)
+        {
+            width = Math.Min(width, wa.Width);
+            height = Math.Min(height, wa.Height);
+        }
+
+        return (width, height);
+    }
+
+    /// <summary>
     /// Clamps <paramref name="saved"/> bounds (or default centered placement when
     /// <see langword="null"/> or invalid) strictly inside <paramref name="workArea"/>
     /// so TotalDrop is never stranded off-screen after monitor topology changes.

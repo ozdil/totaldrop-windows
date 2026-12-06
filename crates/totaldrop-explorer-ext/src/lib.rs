@@ -14,7 +14,7 @@ use totaldrop_windows_bridge::activation::{
     ActivationEnvelope, ActivationError, ExplorerLaunchTransport, MAX_SELECTION_ITEMS,
     plan_explorer_invocation,
 };
-use totaldrop_windows_bridge::l10n::explorer_send_verb;
+use totaldrop_windows_bridge::l10n::{WindowsLocalizer, explorer_send_verb};
 
 #[cfg(windows)]
 pub mod com;
@@ -41,6 +41,11 @@ pub const HRESULT_ERROR_BUFFER_OVERFLOW: i32 = hresult_from_win32(111);
 
 /// Default English fallback label when no MUI preference list is available.
 pub const DEFAULT_EXPLORER_VERB_TITLE: &str = "Send with TotalDrop";
+
+/// Default English fallback tooltip (`desktopComment`) when no MUI preference
+/// list is available.
+pub const DEFAULT_EXPLORER_VERB_TOOLTIP: &str =
+    "Send files straight to another device, end-to-end encrypted";
 
 /// Converts a Win32 error code into an `HRESULT` matching Win32's
 /// `HRESULT_FROM_WIN32` macro (`FACILITY_WIN32 = 7`).
@@ -127,6 +132,24 @@ where
         DEFAULT_EXPLORER_VERB_TITLE.to_owned()
     } else {
         entry.title
+    }
+}
+
+/// Resolves the localized Explorer context-menu tooltip across all 35 supported
+/// TotalDrop languages (`desktopComment`), falling back to
+/// [`DEFAULT_EXPLORER_VERB_TOOLTIP`] if empty.
+#[must_use]
+pub fn resolve_verb_tooltip<I, S>(preferred_tags: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let localizer = WindowsLocalizer::new(preferred_tags, None);
+    let tooltip = localizer.text("desktopComment");
+    if tooltip.trim().is_empty() || tooltip == "desktopComment" {
+        DEFAULT_EXPLORER_VERB_TOOLTIP.to_owned()
+    } else {
+        tooltip
     }
 }
 
@@ -226,6 +249,31 @@ mod tests {
             assert!(
                 !resolved.trim().is_empty(),
                 "empty explorer verb title for locale {lang}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_explorer_tooltip_across_all_35_languages_and_empty_fallback() {
+        assert_eq!(
+            resolve_verb_tooltip(std::iter::empty::<&str>()),
+            DEFAULT_EXPLORER_VERB_TOOLTIP
+        );
+        assert_eq!(
+            resolve_verb_tooltip(["en-US"]),
+            DEFAULT_EXPLORER_VERB_TOOLTIP
+        );
+
+        let tr = resolve_verb_tooltip(["tr-TR", "en-US"]);
+        assert!(!tr.is_empty());
+        assert_ne!(tr, DEFAULT_EXPLORER_VERB_TOOLTIP);
+        assert_ne!(tr, "desktopComment");
+
+        for lang in SUPPORTED_LANGUAGES {
+            let resolved = resolve_verb_tooltip([lang]);
+            assert!(
+                !resolved.trim().is_empty() && resolved != "desktopComment",
+                "missing explorer verb tooltip for locale {lang}"
             );
         }
     }

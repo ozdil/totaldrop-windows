@@ -64,6 +64,8 @@ public interface INotificationLocalizer
 
     string ErrorOther { get; }
 
+    string OpenFolder { get; }
+
     string FormatMessage(string key, params MessageArg[] args);
 
     string FormatBytes(ulong bytes);
@@ -110,6 +112,21 @@ public static class NotificationPlanner
 {
     private const string AppTitle = "TotalDrop";
 
+    /// <summary>
+    /// Fixed constant Toast action argument for the localized "Open folder"
+    /// button on Receive-files completion notifications. Never embeds
+    /// filesystem paths into Toast XML; activation always resolves the folder
+    /// from the in-memory completed receive session.
+    /// </summary>
+    public const string OpenFolderActionArgument = "action=open_folder";
+
+    /// <summary>
+    /// Returns <see langword="true"/> strictly when <paramref name="argument"/>
+    /// matches <see cref="OpenFolderActionArgument"/>.
+    /// </summary>
+    public static bool IsOpenFolderAction(string? argument) =>
+        string.Equals(argument?.Trim(), OpenFolderActionArgument, StringComparison.Ordinal);
+
     public static PlannedToastNotification? TryPlan(
         NotificationEventInput input,
         INotificationLocalizer localizer)
@@ -133,6 +150,8 @@ public static class NotificationPlanner
 
         string title;
         string body;
+        string? actionLabel = null;
+        string? actionArgument = null;
 
         switch (input.Stage)
         {
@@ -197,6 +216,13 @@ public static class NotificationPlanner
                     body = localizer.FormatMessage(
                         "receiveSaveTo",
                         MessageArg.FromText("folder", sanitizedFolder));
+
+                    string cleanedAction = StripIllegalXmlControlChars(localizer.OpenFolder, stripBidiIsolates: true).Trim();
+                    if (!string.IsNullOrWhiteSpace(input.SavedToFolder) && !string.IsNullOrEmpty(cleanedAction))
+                    {
+                        actionLabel = cleanedAction;
+                        actionArgument = OpenFolderActionArgument;
+                    }
                 }
 
                 break;
@@ -218,17 +244,35 @@ public static class NotificationPlanner
         string fallbackError = NonEmptyOr(localizer.ErrorOther, AppTitle);
         string safeTitle = NonEmptyOr(title, AppTitle);
         string safeBody = NonEmptyOr(body, fallbackError);
-        string xml = BuildToastXml(safeTitle, safeBody);
+        string xml = BuildToastXml(safeTitle, safeBody, actionLabel, actionArgument);
         return new PlannedToastNotification(safeTitle, safeBody, xml);
     }
 
-    public static string BuildToastXml(string title, string body)
+    public static string BuildToastXml(
+        string title,
+        string body,
+        string? actionLabel = null,
+        string? actionArgument = null)
     {
         string cleanTitle = NonEmptyOr(title, AppTitle);
         string cleanBody = NonEmptyOr(body, AppTitle);
         string escapedTitle = SecurityElement.Escape(cleanTitle) ?? AppTitle;
         string escapedBody = SecurityElement.Escape(cleanBody) ?? AppTitle;
-        return $"<toast launch=\"activate\"><visual><binding template=\"ToastGeneric\"><text>{escapedTitle}</text><text>{escapedBody}</text></binding></visual></toast>";
+
+        string actionsXml = string.Empty;
+        string cleanActionLabel = StripIllegalXmlControlChars(actionLabel, stripBidiIsolates: true).Trim();
+        string cleanActionArg = StripIllegalXmlControlChars(actionArgument, stripBidiIsolates: true).Trim();
+        if (!string.IsNullOrEmpty(cleanActionLabel) && !string.IsNullOrEmpty(cleanActionArg))
+        {
+            string escapedLabel = SecurityElement.Escape(cleanActionLabel) ?? string.Empty;
+            string escapedArg = SecurityElement.Escape(cleanActionArg) ?? string.Empty;
+            if (!string.IsNullOrEmpty(escapedLabel) && !string.IsNullOrEmpty(escapedArg))
+            {
+                actionsXml = $"<actions><action content=\"{escapedLabel}\" arguments=\"{escapedArg}\" activationType=\"foreground\"/></actions>";
+            }
+        }
+
+        return $"<toast launch=\"activate\"><visual><binding template=\"ToastGeneric\"><text>{escapedTitle}</text><text>{escapedBody}</text></binding></visual>{actionsXml}</toast>";
     }
 
     private static string ResolveSize(NotificationEventInput input, INotificationLocalizer localizer)
