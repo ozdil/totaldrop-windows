@@ -2434,18 +2434,23 @@ def check_m3_explorer_com_manifest(root: Path) -> None:
 
 
 def check_m3_named_pipe_ipc_app(root: Path) -> None:
-    """T1-F17-03: Zero C# JSON parsing of Named Pipe frames in App.xaml.cs; PipeOptions.CurrentUserOnly."""
+    """T1-F17-03: Zero C# JSON parsing of Named Pipe frames in App.xaml.cs; CurrentUserOnly + FirstPipeInstance."""
     app_cs_path = root / "ui-winui3-fluent2" / "App.xaml.cs"
     cleaned = strip_csharp_comments(app_cs_path.read_text(encoding="utf-8"))
     for forbidden_pat, tok in (
         (r"\bSystem\.Text\.Json\b", "System.Text.Json"),
         (r"\bJsonSerializer\b", "JsonSerializer"),
         (r"\bActivationEnvelopeDto\b", "ActivationEnvelopeDto"),
+        (r"\bMaxAllowedServerInstances\b", "MaxAllowedServerInstances"),
     ):
         if re.search(forbidden_pat, cleaned):
-            raise ValueError(f"ui-winui3-fluent2/App.xaml.cs: forbidden C# IPC JSON construct {tok} found")
+            raise ValueError(f"ui-winui3-fluent2/App.xaml.cs: forbidden C# IPC construct {tok} found")
     if "PipeOptions.CurrentUserOnly" not in cleaned:
         raise ValueError("ui-winui3-fluent2/App.xaml.cs: missing PipeOptions.CurrentUserOnly on NamedPipeServerStream")
+    if "PipeOptions.FirstPipeInstance" not in cleaned:
+        raise ValueError("ui-winui3-fluent2/App.xaml.cs: missing PipeOptions.FirstPipeInstance on NamedPipeServerStream")
+    if ".Disconnect()" not in cleaned:
+        raise ValueError("ui-winui3-fluent2/App.xaml.cs: NamedPipeServerStream must persist and call Disconnect() between clients")
     if r"LOCAL\app.totaldrop.TotalDrop.v1." not in cleaned:
         raise ValueError("ui-winui3-fluent2/App.xaml.cs: missing LOCAL\\app.totaldrop.TotalDrop.v1.<SessionId> pipe prefix")
     if "TryIngestNamedPipeChunk" not in cleaned:
@@ -3808,13 +3813,24 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
                 d = Path(tmp) / "m"
                 _copy_lightweight_tree(root, d, m1_light_paths)
                 app_cs = d / "ui-winui3-fluent2" / "App.xaml.cs"
+                orig_text = app_cs.read_text(encoding="utf-8")
                 app_cs.write_text(
-                    app_cs.read_text(encoding="utf-8")
+                    orig_text
                     + "\n// test mutation\nclass BadIpc { object? Parse(string s) => System.Text.Json.JsonSerializer.Deserialize<object>(s); }\n",
                     encoding="utf-8",
                 )
-                _expect_fail_proc(_run_self_on(d, "M3"), "T1-F17-03(mut)", ("JsonSerializer",))
-            return "App.xaml.cs uses PipeOptions.CurrentUserOnly + Rust IPC router (0 C# JSON); mutation caught"
+                _expect_fail_proc(_run_self_on(d, "M3"), "T1-F17-03(mut-json)", ("JsonSerializer",))
+                app_cs.write_text(
+                    orig_text.replace("PipeOptions.FirstPipeInstance", "PipeOptions.None"),
+                    encoding="utf-8",
+                )
+                _expect_fail_proc(_run_self_on(d, "M3"), "T1-F17-03(mut-first-pipe)", ("FirstPipeInstance",))
+                app_cs.write_text(
+                    orig_text.replace("\n                        1,\n", "\n                        NamedPipeServerStream.MaxAllowedServerInstances,\n"),
+                    encoding="utf-8",
+                )
+                _expect_fail_proc(_run_self_on(d, "M3"), "T1-F17-03(mut-max-instances)", ("MaxAllowedServerInstances",))
+            return "App.xaml.cs uses FirstPipeInstance + CurrentUserOnly + persistent Disconnect + Rust IPC router (0 C# JSON); mutations caught"
 
         def t1_f18_01_part_b() -> str:
             check_m3_protocol_and_share_manifest(root)
