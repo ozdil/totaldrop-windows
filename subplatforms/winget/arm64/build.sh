@@ -139,7 +139,7 @@ mkdir -p "$OUT_DIR"
 
 case "$DELEGATE" in
   *.sh)
-    sh "$DELEGATE"
+    bash "$DELEGATE"
     ;;
   *.ps1)
     WIN_DELEGATE=$(to_win_path "$DELEGATE")

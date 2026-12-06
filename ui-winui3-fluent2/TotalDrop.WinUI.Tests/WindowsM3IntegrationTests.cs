@@ -62,7 +62,7 @@ public sealed class WindowsM3IntegrationTests
                 PipeDirection.In,
                 1,
                 PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance,
                 inBufferSize: 16 * 1024,
                 outBufferSize: 0);
 
@@ -121,105 +121,127 @@ public sealed class WindowsM3IntegrationTests
         {
             string pipeName = $@"LOCAL\app.totaldrop.TotalDrop.e2e.{Environment.ProcessId}.{Guid.NewGuid():N}";
 
+            // Single persistent FirstPipeInstance server reused across consecutive connections via Disconnect().
+            await using NamedPipeServerStream server = new(
+                pipeName,
+                PipeDirection.In,
+                1,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance,
+                inBufferSize: 16 * 1024,
+                outBufferSize: 0);
+
             // Connection 1: write truncated header (declares 200 bytes, sends only 20) and disconnect abruptly.
-            await using (NamedPipeServerStream server1 = new(
-                pipeName,
-                PipeDirection.In,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                inBufferSize: 16 * 1024,
-                outBufferSize: 0))
+            Task conn1 = server.WaitForConnectionAsync(cts.Token);
+            Task client1Task = Task.Run(async () =>
             {
-                Task conn1 = server1.WaitForConnectionAsync(cts.Token);
-                Task client1Task = Task.Run(async () =>
+                await using NamedPipeClientStream client1 = new(
+                    ".",
+                    pipeName,
+                    PipeDirection.Out,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await client1.ConnectAsync(5000, cts.Token);
+                byte[] truncated = new byte[24];
+                BitConverter.TryWriteBytes(truncated.AsSpan(0, 4), 200U);
+                await client1.WriteAsync(truncated, cts.Token);
+            }, cts.Token);
+
+            await conn1;
+
+            byte[] buf = new byte[256];
+            int totalRead = 0;
+            while (true)
+            {
+                int n = await server.ReadAsync(buf, cts.Token);
+                if (n == 0)
                 {
-                    await using NamedPipeClientStream client1 = new(
-                        ".",
-                        pipeName,
-                        PipeDirection.Out,
-                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                    await client1.ConnectAsync(5000, cts.Token);
-                    byte[] truncated = new byte[24];
-                    BitConverter.TryWriteBytes(truncated.AsSpan(0, 4), 200U);
-                    await client1.WriteAsync(truncated, cts.Token);
-                }, cts.Token);
-
-                await conn1;
-
-                byte[] buf = new byte[256];
-                int totalRead = 0;
-                while (true)
-                {
-                    int n = await server1.ReadAsync(buf, cts.Token);
-                    if (n == 0)
-                    {
-                        break;
-                    }
-
-                    totalRead += n;
-                    Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, buf.AsSpan(0, n), out RouterDecisionDto[] partial, out _));
-                    Assert.Empty(partial);
+                    break;
                 }
 
-                await client1Task;
-                Assert.Equal(24, totalRead);
-                bool eofOk = NativeBridge.TryIngestRouterIpcBytes(routerId, ReadOnlySpan<byte>.Empty, out _, out BridgeErrorDto? eofErr);
-                Assert.False(eofOk);
-                Assert.Equal("malformed_ipc_frame", eofErr?.Kind);
+                totalRead += n;
+                Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, buf.AsSpan(0, n), out RouterDecisionDto[] partial, out _));
+                Assert.Empty(partial);
             }
 
-            // Connection 2: valid frame immediately after reset MUST succeed.
-            await using (NamedPipeServerStream server2 = new(
-                pipeName,
-                PipeDirection.In,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                inBufferSize: 16 * 1024,
-                outBufferSize: 0))
+            await client1Task;
+            Assert.Equal(24, totalRead);
+            bool eofOk = NativeBridge.TryIngestRouterIpcBytes(routerId, ReadOnlySpan<byte>.Empty, out _, out BridgeErrorDto? eofErr);
+            Assert.False(eofOk);
+            Assert.Equal("malformed_ipc_frame", eofErr?.Kind);
+            if (server.IsConnected)
             {
-                Task conn2 = server2.WaitForConnectionAsync(cts.Token);
-                byte[] okFrame = FrameUtf8Json("""{"version":1,"payload":{"kind":"open_screen","screen":"receive"}}""");
-                Task client2Task = Task.Run(async () =>
+                server.Disconnect();
+            }
+
+            // Connection 2: valid frame immediately after Disconnect() on the same persistent server MUST succeed.
+            Task conn2 = server.WaitForConnectionAsync(cts.Token);
+            byte[] okFrame = FrameUtf8Json("""{"version":1,"payload":{"kind":"open_screen","screen":"receive"}}""");
+            Task client2Task = Task.Run(async () =>
+            {
+                await using NamedPipeClientStream client2 = new(
+                    ".",
+                    pipeName,
+                    PipeDirection.Out,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await client2.ConnectAsync(5000, cts.Token);
+                await client2.WriteAsync(okFrame, cts.Token);
+            }, cts.Token);
+
+            await conn2;
+
+            List<RouterDecisionDto> allDecs = [];
+            while (true)
+            {
+                int n = await server.ReadAsync(buf, cts.Token);
+                if (n == 0)
                 {
-                    await using NamedPipeClientStream client2 = new(
-                        ".",
-                        pipeName,
-                        PipeDirection.Out,
-                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                    await client2.ConnectAsync(5000, cts.Token);
-                    await client2.WriteAsync(okFrame, cts.Token);
-                }, cts.Token);
-
-                await conn2;
-
-                byte[] buf = new byte[256];
-                List<RouterDecisionDto> allDecs = [];
-                while (true)
-                {
-                    int n = await server2.ReadAsync(buf, cts.Token);
-                    if (n == 0)
-                    {
-                        Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, ReadOnlySpan<byte>.Empty, out RouterDecisionDto[] eofDecs, out BridgeErrorDto? eofErr), eofErr?.Message);
-                        allDecs.AddRange(eofDecs);
-                        break;
-                    }
-
-                    Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, buf.AsSpan(0, n), out RouterDecisionDto[] decs, out BridgeErrorDto? err), err?.Message);
-                    allDecs.AddRange(decs);
+                    Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, ReadOnlySpan<byte>.Empty, out RouterDecisionDto[] eofDecs, out BridgeErrorDto? eofErr2), eofErr2?.Message);
+                    allDecs.AddRange(eofDecs);
+                    break;
                 }
 
-                await client2Task;
-                RouterDecisionDto dec = Assert.Single(allDecs);
-                Assert.Equal("switch_screen", dec.Decision);
-                Assert.Equal("receive", dec.Screen);
+                Assert.True(NativeBridge.TryIngestRouterIpcBytes(routerId, buf.AsSpan(0, n), out RouterDecisionDto[] decs, out BridgeErrorDto? err), err?.Message);
+                allDecs.AddRange(decs);
             }
+
+            await client2Task;
+            RouterDecisionDto dec = Assert.Single(allDecs);
+            Assert.Equal("switch_screen", dec.Decision);
+            Assert.Equal("receive", dec.Screen);
         }
         finally
         {
             _ = NativeBridge.TryDestroyRouter(routerId);
         }
+    }
+
+    [Fact]
+    public async Task T1_F17_07_WindowsNamedPipeFirstPipeInstance_RejectsSquattedPipe()
+    {
+        Assert.True(OperatingSystem.IsWindows(), "Requires Windows CI runner (filter Category!=WindowsCI on Linux).");
+
+        string pipeName = $@"LOCAL\app.totaldrop.TotalDrop.squat.{Environment.ProcessId}.{Guid.NewGuid():N}";
+
+        // Simulate a pre-created pipe instance (pipe-squatting / DACL downgrade attempt).
+        await using NamedPipeServerStream squatter = new(
+            pipeName,
+            PipeDirection.In,
+            NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+
+        Exception ex = Assert.ThrowsAny<Exception>(() =>
+        {
+            using NamedPipeServerStream _ = new(
+                pipeName,
+                PipeDirection.In,
+                1,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+        });
+        Assert.True(
+            ex is UnauthorizedAccessException or IOException,
+            $"Expected UnauthorizedAccessException or IOException when pipe is squatted, got {ex.GetType().FullName}: {ex.Message}");
     }
 
     [Fact]
