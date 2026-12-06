@@ -32,12 +32,17 @@ public sealed partial class SettingsStore
     private const uint FileAttributeDirectory = 0x00000010;
     private const uint FileAttributeReparsePoint = 0x00000400;
 
+    private const int MoveRetryAttempts = 3;
+    private const int MoveRetryDelayMilliseconds = 25;
+
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly TimeSpan StaleTempFileAge = TimeSpan.FromMinutes(10);
 
     private readonly object _sync = new();
     private readonly string _directoryPath;
     private BridgeNetworkConfigDto _current;
     private WindowBounds? _windowBounds;
+    private bool _staleTempCleanupDone;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
@@ -57,6 +62,7 @@ public sealed partial class SettingsStore
         public uint FileIndexLow;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint CreateFileW(
         string lpFileName,
@@ -67,6 +73,7 @@ public sealed partial class SettingsStore
         uint dwFlagsAndAttributes,
         nint hTemplateFile);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetFileInformationByHandle(
@@ -150,9 +157,9 @@ public sealed partial class SettingsStore
     private BridgeNetworkConfigDto LoadLocked()
     {
         BridgeNetworkConfigDto defaults = CreateDefaultConfig();
-        _windowBounds = null;
         if (!File.Exists(SettingsPath))
         {
+            _windowBounds = null;
             return defaults;
         }
 
@@ -161,23 +168,24 @@ public sealed partial class SettingsStore
             if (IsDirectorySymlinkOrReparsePoint(_directoryPath)
                 || IsSymlinkOrReparsePoint(SettingsPath))
             {
+                _windowBounds = null;
                 return defaults;
             }
 
             byte[]? bytes = ReadBoundedSettingsBytes(SettingsPath);
             if (bytes is null || bytes.Length == 0)
             {
+                _windowBounds = null;
                 return defaults;
             }
 
-            AppSettingsFileDto? parsed = JsonSerializer.Deserialize(
-                bytes,
-                TotalDropJsonContext.Default.AppSettingsFileDto);
-            if (parsed is null)
+            if (!TryParseSettingsDocument(bytes, out AppSettingsFileDto? parsed) || parsed is null)
             {
+                _windowBounds = null;
                 return defaults;
             }
 
+            _windowBounds = null;
             if (parsed.WindowX.HasValue
                 && parsed.WindowY.HasValue
                 && parsed.WindowWidth.HasValue
@@ -237,25 +245,91 @@ public sealed partial class SettingsStore
         }
         catch (IOException)
         {
+            // Transient sharing violation (AV/indexer/backup): keep the last
+            // known-good window bounds instead of forgetting the user's layout.
             return defaults;
         }
         catch (UnauthorizedAccessException)
         {
             return defaults;
         }
-        catch (JsonException)
-        {
-            return defaults;
-        }
         catch (NotSupportedException)
         {
+            _windowBounds = null;
             return defaults;
         }
         catch (ArgumentException)
         {
+            _windowBounds = null;
             return defaults;
         }
     }
+
+    /// <summary>
+    /// Parses <c>settings.json</c> field-by-field with <see cref="JsonDocument"/>
+    /// (Native AOT safe, no reflection). A wrong type or out-of-range value in one
+    /// field (for example <c>"window_x": 12.5</c> or <c>"window_width": "bad"</c>)
+    /// only drops that field, so a hand-edited or partially corrupted window
+    /// geometry never resets privacy or server preferences.
+    /// </summary>
+    internal static bool TryParseSettingsDocument(ReadOnlyMemory<byte> utf8Json, out AppSettingsFileDto? parsed)
+    {
+        parsed = null;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(
+                utf8Json,
+                new JsonDocumentOptions { MaxDepth = 16 });
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            parsed = new AppSettingsFileDto(
+                RendezvousServer: ReadOptionalString(root, "rendezvous_server"),
+                RelayServer: ReadOptionalString(root, "relay_server"),
+                StunServer: ReadOptionalString(root, "stun_server"),
+                PrivacyRelayOnly: ReadOptionalBool(root, "privacy_relay_only"),
+                StrongerThreeWordCode: ReadOptionalBool(root, "stronger_three_word_code"),
+                WindowX: ReadOptionalInt32(root, "window_x"),
+                WindowY: ReadOptionalInt32(root, "window_y"),
+                WindowWidth: ReadOptionalInt32(root, "window_width"),
+                WindowHeight: ReadOptionalInt32(root, "window_height"));
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadOptionalString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static bool? ReadOptionalBool(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out JsonElement value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+    }
+
+    private static int? ReadOptionalInt32(JsonElement root, string name) =>
+        root.TryGetProperty(name, out JsonElement value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt32(out int result)
+            ? result
+            : null;
 
     /// <summary>
     /// Atomically writes <paramref name="config"/> to <see cref="SettingsPath"/>
@@ -409,9 +483,10 @@ public sealed partial class SettingsStore
                 return false;
             }
 
-            File.Move(tempPath, SettingsPath, overwrite: true);
+            MoveWithSharingRetry(tempPath, SettingsPath);
             _current = config;
             _windowBounds = windowBounds;
+            TryCleanupStaleTempFilesOnce();
             return true;
         }
         catch (IOException)
@@ -433,6 +508,73 @@ public sealed partial class SettingsStore
         {
             TryDeleteSilently(tempPath);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Antivirus, Windows Search, and backup agents briefly hold
+    /// <c>settings.json</c> open without delete sharing; retry the atomic
+    /// replace a few times before reporting a storage failure.
+    /// </summary>
+    private static void MoveWithSharingRetry(string sourcePath, string destinationPath)
+    {
+        int attemptsRemaining = OperatingSystem.IsWindows() ? MoveRetryAttempts : 0;
+        while (true)
+        {
+            try
+            {
+                File.Move(sourcePath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attemptsRemaining > 0)
+            {
+                attemptsRemaining--;
+                Thread.Sleep(MoveRetryDelayMilliseconds);
+            }
+            catch (UnauthorizedAccessException) when (attemptsRemaining > 0)
+            {
+                attemptsRemaining--;
+                Thread.Sleep(MoveRetryDelayMilliseconds);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Best-effort removal of orphaned <c>settings.*.tmp</c> files left behind
+    /// by a crash or power loss between temp write and replace. Runs at most
+    /// once per store instance and never follows reparse points.
+    /// </summary>
+    private void TryCleanupStaleTempFilesOnce()
+    {
+        if (_staleTempCleanupDone)
+        {
+            return;
+        }
+
+        _staleTempCleanupDone = true;
+        try
+        {
+            DateTime cutoffUtc = DateTime.UtcNow - StaleTempFileAge;
+            foreach (string candidate in Directory.EnumerateFiles(_directoryPath, "settings.*.tmp", SearchOption.TopDirectoryOnly))
+            {
+                FileInfo info = new(candidate);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0
+                    || info.LinkTarget is not null
+                    || info.LastWriteTimeUtc > cutoffUtc)
+                {
+                    continue;
+                }
+
+                TryDeleteSilently(candidate);
+            }
+        }
+        catch (IOException)
+        {
+            // Best-effort cleanup only.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Best-effort cleanup only.
         }
     }
 

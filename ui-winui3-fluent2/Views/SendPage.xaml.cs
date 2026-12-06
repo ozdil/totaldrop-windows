@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using TotalDrop.WinUI.Interop;
+using TotalDrop.WinUI.Services;
 using TotalDrop.WinUI.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -38,7 +39,19 @@ public sealed partial class SendPage : Page
     {
         NavigationCacheMode = NavigationCacheMode.Required;
         InitializeComponent();
+        Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
+    }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        // Re-attach the selection list detached in OnPageUnloaded
+        // (microsoft-ui-xaml#12488: mutating an ItemsRepeater source while the
+        // repeater is out of the live tree can throw COMException 0x80004005).
+        if (!ReferenceEquals(SelectedItemsRepeater.ItemsSource, ViewModel.SelectedItems))
+        {
+            SelectedItemsRepeater.ItemsSource = ViewModel.SelectedItems;
+        }
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -101,6 +114,7 @@ public sealed partial class SendPage : Page
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         // Active-session FFI polling is owned by MainWindow so tab switches never stall transfers.
+        SelectedItemsRepeater.ItemsSource = null;
         CancelDirectoryMeasurement();
         StopKoseAnimation();
         DismissActiveDialog();
@@ -144,176 +158,138 @@ public sealed partial class SendPage : Page
         ViewModel.Mode = SendInputMode.Text;
     }
 
-    private bool _isPickerOpen;
+    private static bool s_isPickerOpen;
+    private bool _isRevealingItem;
 
-    private void OnCardDragOver(object sender, DragEventArgs e)
+    /// <summary>
+    /// <see langword="true"/> while any Send file/folder picker (page buttons or
+    /// <c>Ctrl+O</c>/<c>Ctrl+Shift+O</c>) is open, so pickers never stack.
+    /// </summary>
+    internal static bool IsPickerOpen => s_isPickerOpen;
+
+    /// <summary>
+    /// Opens a file (multi-select) or folder picker owned by
+    /// <paramref name="ownerHwnd"/> and returns raw selected paths without
+    /// mutating any view model. Returns <see langword="null"/> when a picker is
+    /// already open, the owner is unknown, or the picker failed; returns an
+    /// empty list when the user cancelled. Callers validate the returned paths
+    /// through Rust (<c>TryAddRawPaths</c>) before touching Send state.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>?> PickRawPathsAsync(nint ownerHwnd, bool pickFolder)
     {
-        if (ViewModel.Phase != SendPhase.Idle
-            || ViewModel.IsWindowBusyQuery?.Invoke() == true
-            || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (s_isPickerOpen || ownerHwnd == 0)
         {
-            return;
+            return null;
         }
 
-        e.AcceptedOperation = DataPackageOperation.Copy;
-        if (e.DragUIOverride is not null && !string.IsNullOrEmpty(ViewModel.Strings.ExplorerSendWith))
-        {
-            e.DragUIOverride.Caption = ViewModel.Strings.ExplorerSendWith;
-            e.DragUIOverride.IsCaptionVisible = true;
-        }
-
-        e.Handled = true;
-    }
-
-    private async void OnCardDrop(object sender, DragEventArgs e)
-    {
-        if (ViewModel.Phase != SendPhase.Idle
-            || ViewModel.IsWindowBusyQuery?.Invoke() == true
-            || !e.DataView.Contains(StandardDataFormats.StorageItems))
-        {
-            return;
-        }
-
-        e.Handled = true;
-        DragOperationDeferral deferral = e.GetDeferral();
+        s_isPickerOpen = true;
         try
         {
-            IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
-            if (ViewModel.Phase != SendPhase.Idle || ViewModel.IsWindowBusyQuery?.Invoke() == true)
+            List<string> rawPaths = [];
+            if (pickFolder)
+            {
+                FolderPicker picker = new();
+                picker.FileTypeFilter.Add("*");
+                InitializeWithWindow.Initialize(picker, ownerHwnd);
+                StorageFolder? folder = await picker.PickSingleFolderAsync();
+                if (folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
+                {
+                    rawPaths.Add(folder.Path);
+                }
+            }
+            else
+            {
+                FileOpenPicker picker = new();
+                picker.FileTypeFilter.Add("*");
+                InitializeWithWindow.Initialize(picker, ownerHwnd);
+                IReadOnlyList<StorageFile> picked = await picker.PickMultipleFilesAsync();
+                if (picked is { Count: > 0 })
+                {
+                    foreach (StorageFile file in picked)
+                    {
+                        if (!string.IsNullOrWhiteSpace(file.Path))
+                        {
+                            rawPaths.Add(file.Path);
+                        }
+                    }
+                }
+            }
+
+            return rawPaths;
+        }
+        catch (Exception)
+        {
+            // Ignore transient WinRT picker failures.
+            return null;
+        }
+        finally
+        {
+            s_isPickerOpen = false;
+        }
+    }
+
+    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
+    {
+        await AddFromPickerAsync(pickFolder: false);
+    }
+
+    private async void OnAddFolderClick(object sender, RoutedEventArgs e)
+    {
+        await AddFromPickerAsync(pickFolder: true);
+    }
+
+    private async Task AddFromPickerAsync(bool pickFolder)
+    {
+        if (s_isPickerOpen || ViewModel.Phase != SendPhase.Idle)
+        {
+            return;
+        }
+
+        try
+        {
+            IReadOnlyList<string>? rawPaths = await PickRawPathsAsync(ResolveOwnerHwnd(), pickFolder);
+            if (rawPaths is not { Count: > 0 } || ViewModel.Phase != SendPhase.Idle)
             {
                 return;
             }
 
-            List<string> rawPaths = new(items.Count);
-            foreach (IStorageItem item in items)
-            {
-                if (!string.IsNullOrWhiteSpace(item.Path))
-                {
-                    rawPaths.Add(item.Path);
-                }
-            }
-
-            if (rawPaths.Count > 0 && ViewModel.TryAddRawPaths(rawPaths))
+            if (ViewModel.TryAddRawPaths(rawPaths))
             {
                 _ = MeasurePendingDirectoriesAsync();
             }
         }
         catch (Exception)
         {
-            // Ignore transient WinRT drag-and-drop shell failures.
-        }
-        finally
-        {
-            deferral.Complete();
+            // Ignore transient picker or validation failures.
         }
     }
 
-    private async void OnAddFilesClick(object sender, RoutedEventArgs e)
+    private async void OnRevealItemInFolderClick(object sender, RoutedEventArgs e)
     {
-        if (_isPickerOpen || ViewModel.Phase != SendPhase.Idle)
+        if (_isRevealingItem || sender is not FrameworkElement { Tag: TransferItemModel item })
         {
             return;
         }
 
-        _isPickerOpen = true;
+        _isRevealingItem = true;
         try
         {
-            FileOpenPicker picker = new();
-            picker.FileTypeFilter.Add("*");
-            InitializePickerWindow(picker);
-
-            IReadOnlyList<StorageFile> picked = await picker.PickMultipleFilesAsync();
-            if (ViewModel.Phase != SendPhase.Idle)
+            ShellRevealOutcome outcome = WindowsShellReveal.TryRevealItemInParent(
+                item.UnprefixedPath,
+                out string? validatedFolder);
+            if (outcome == ShellRevealOutcome.FallbackFolderSafe && !string.IsNullOrEmpty(validatedFolder))
             {
-                return;
-            }
-
-            if (picked is { Count: > 0 })
-            {
-                List<string> rawPaths = new(picked.Count);
-                foreach (StorageFile file in picked)
-                {
-                    if (!string.IsNullOrWhiteSpace(file.Path))
-                    {
-                        rawPaths.Add(file.Path);
-                    }
-                }
-
-                if (rawPaths.Count > 0 && ViewModel.TryAddRawPaths(rawPaths))
-                {
-                    _ = MeasurePendingDirectoriesAsync();
-                }
+                // Long-path or shell-parse fallback: open only the validated parent.
+                _ = await Launcher.LaunchFolderPathAsync(validatedFolder);
             }
         }
         catch (Exception)
         {
-            // Ignore transient WinRT file picker failures.
+            // Ignore shell launch errors if the item was moved or deleted.
         }
         finally
         {
-            _isPickerOpen = false;
-        }
-    }
-
-    private async void OnAddFolderClick(object sender, RoutedEventArgs e)
-    {
-        if (_isPickerOpen || ViewModel.Phase != SendPhase.Idle)
-        {
-            return;
-        }
-
-        _isPickerOpen = true;
-        try
-        {
-            FolderPicker picker = new();
-            picker.FileTypeFilter.Add("*");
-            InitializePickerWindow(picker);
-
-            StorageFolder? folder = await picker.PickSingleFolderAsync();
-            if (ViewModel.Phase != SendPhase.Idle)
-            {
-                return;
-            }
-
-            if (folder is not null && !string.IsNullOrWhiteSpace(folder.Path))
-            {
-                if (ViewModel.TryAddRawPaths(new[] { folder.Path }))
-                {
-                    _ = MeasurePendingDirectoriesAsync();
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // Ignore transient WinRT folder picker failures.
-        }
-        finally
-        {
-            _isPickerOpen = false;
-        }
-    }
-
-    internal void TriggerAddFilesPicker()
-    {
-        if (ViewModel.Phase == SendPhase.Idle && ViewModel.Mode == SendInputMode.Files)
-        {
-            OnAddFilesClick(this, new RoutedEventArgs());
-        }
-    }
-
-    internal void TriggerAddFolderPicker()
-    {
-        if (ViewModel.Phase == SendPhase.Idle && ViewModel.Mode == SendInputMode.Files)
-        {
-            OnAddFolderClick(this, new RoutedEventArgs());
-        }
-    }
-
-    private void OnRevealItemInFolderClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: TransferItemModel item })
-        {
-            _ = WindowsShellReveal.TryRevealItemInParent(item.UnprefixedPath);
+            _isRevealingItem = false;
         }
     }
 
@@ -632,13 +608,14 @@ public sealed partial class SendPage : Page
         }
     }
 
-    private void InitializePickerWindow(object picker)
+    private nint ResolveOwnerHwnd()
     {
-        if (XamlRoot?.ContentIslandEnvironment is not null)
+        if (XamlRoot?.ContentIslandEnvironment is null)
         {
-            nint hwnd = Win32Interop.GetWindowFromWindowId(XamlRoot.ContentIslandEnvironment.AppWindowId);
-            InitializeWithWindow.Initialize(picker, hwnd);
+            return 0;
         }
+
+        return Win32Interop.GetWindowFromWindowId(XamlRoot.ContentIslandEnvironment.AppWindowId);
     }
 
     private async Task MeasurePendingDirectoriesAsync()
@@ -666,9 +643,15 @@ public sealed partial class SendPage : Page
         {
             foreach (TransferItemModel dirItem in dirs)
             {
-                if (ct.IsCancellationRequested || !ViewModel.SelectedItems.Contains(dirItem))
+                if (ct.IsCancellationRequested)
                 {
                     break;
+                }
+
+                if (!ViewModel.SelectedItems.Contains(dirItem))
+                {
+                    // A removed directory must not stop measuring the remaining ones.
+                    continue;
                 }
 
                 ulong bytes = await Task.Run(() => ComputeDirectoryBytes(dirItem.ExtendedPath, ct), ct);

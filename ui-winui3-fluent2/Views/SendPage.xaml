@@ -91,9 +91,6 @@
                 <StackPanel Spacing="12" Visibility="{x:Bind ViewModel.FilesModeVisibility, Mode=OneWay}">
                     <Border
                         x:Name="DropTargetCard"
-                        AllowDrop="True"
-                        DragOver="OnCardDragOver"
-                        Drop="OnCardDrop"
                         Padding="24"
                         CornerRadius="8"
                         Background="{ThemeResource TotalDropCardBackgroundBrush}"
@@ -165,7 +162,7 @@
                         IsTextScaleFactorEnabled="True"
                         AutomationProperties.LiveSetting="Polite" />
 
-                    <ItemsRepeater ItemsSource="{x:Bind ViewModel.SelectedItems, Mode=OneWay}">
+                    <ItemsRepeater x:Name="SelectedItemsRepeater" ItemsSource="{x:Bind ViewModel.SelectedItems, Mode=OneWay}">
                         <ItemsRepeater.Layout>
                             <StackLayout Spacing="4" />
                         </ItemsRepeater.Layout>
@@ -181,6 +178,7 @@
                                         <MenuFlyout>
                                             <MenuFlyoutItem
                                                 Text="{x:Bind OpenFolderLabel, Mode=OneWay}"
+                                                IsEnabled="{x:Bind CanRevealInFolder, Mode=OneWay}"
                                                 Tag="{x:Bind}"
                                                 Click="OnRevealItemInFolderClick">
                                                 <MenuFlyoutItem.Icon>

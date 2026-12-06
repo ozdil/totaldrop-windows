@@ -436,10 +436,12 @@ public static partial class NativeBridge
     /// Retrieves the Windows Terminal Services session ID of the current process
     /// to scope <c>\\.\pipe\LOCAL\app.totaldrop.TotalDrop.v1.&lt;SessionId&gt;</c>.
     /// </summary>
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("shell32.dll")]
     private static partial int SHGetKnownFolderPath(
         in Guid rfid,
@@ -447,9 +449,11 @@ public static partial class NativeBridge
         nint hToken,
         out nint ppszPath);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("ole32.dll")]
     private static partial void CoTaskMemFree(nint pv);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll")]
     public static partial uint GetDpiForWindow(nint hwnd);
 

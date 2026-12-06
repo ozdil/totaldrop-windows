@@ -5,13 +5,14 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-  IgnorableNamespaces="uap uap5 rescap desktop desktop2 desktop4 desktop5 com">
+  IgnorableNamespaces="uap uap5 uap10 rescap desktop desktop2 desktop4 desktop5 com">
 
   <!-- Native ARM64 MSIX slice for Windows 11 on ARM / Snapdragon X Copilot+ PCs (ADR 0016, #86).
        Identity Name and Publisher are replaced by Partner Center reservation at Store submission. -->
@@ -107,7 +108,7 @@
 
         <!-- 2. Windows Share Sheet Target -->
         <uap:Extension Category="windows.shareTarget">
-          <uap:ShareTarget Description="ms-resource:Resources/desktopSendWith">
+          <uap:ShareTarget uap10:DisplayName="ms-resource:Resources/desktopSendWith">
             <uap:SupportedFileTypes>
               <uap:SupportsAnyFileType />
             </uap:SupportedFileTypes>

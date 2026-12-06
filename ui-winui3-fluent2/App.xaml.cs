@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.IO.Pipes;
-using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
 using Microsoft.Windows.AppNotifications;
@@ -35,6 +34,11 @@ public partial class App : Application
     private static readonly TimeSpan NamedPipeReadTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan NamedPipeForwardTimeout = TimeSpan.FromSeconds(3);
 
+    /// <summary>Mirrors the Rust activation router's maximum selection size.</summary>
+    private const int MaxShareTargetItems = 10_000;
+
+    private readonly object _pendingActivationsLock = new();
+    private List<AppActivationArguments>? _pendingRedirectedActivations = [];
     private AppInstance? _mainInstance;
     private MainWindow? _mainWindow;
     private CancellationTokenSource? _ipcCts;
@@ -54,14 +58,21 @@ public partial class App : Application
         if (!mainInstance.IsCurrent)
         {
             // Single-window rule (ADR 0016):
-            // Windows App SDK AppInstance.RedirectActivationToAsync cannot redirect
-            // process-bound ShareTarget WinRT ShareOperation objects, so extract the
-            // payload locally and stream the framed envelope over our CurrentUserOnly
-            // Named Pipe before completing the ShareOperation cleanly.
+            // 1. ShareTarget WinRT ShareOperation objects cannot be redirected across
+            //    processes, so extract locally and stream over our CurrentUserOnly pipe.
+            // 2. Warm CLI launches (`totaldrop .\file.txt`) carry a working directory
+            //    that RedirectActivationToAsync does not transfer, so resolve relative
+            //    paths here and stream ExplorerSend frames over the same pipe, falling
+            //    back to RedirectActivationToAsync if the pipe is unavailable.
             if (activated.Kind == ExtendedActivationKind.ShareTarget
                 && activated.Data is IShareTargetActivatedEventArgs shareArgs)
             {
                 await ForwardShareTargetToRunningInstanceAsync(shareArgs.ShareOperation);
+            }
+            else if (activated.Kind == ExtendedActivationKind.Launch
+                && await TryForwardCliExplorerSendToRunningInstanceAsync(activated))
+            {
+                // Forwarded resolved absolute paths cleanly over the CurrentUserOnly Named Pipe.
             }
             else
             {
@@ -82,11 +93,19 @@ public partial class App : Application
         _mainInstance = mainInstance;
         mainInstance.Activated += OnRedirectedActivation;
 
-        _mainWindow = new MainWindow();
-        _mainWindow.Closed += OnMainWindowClosed;
-        _mainWindow.Activate();
+        MainWindow window = new();
+        window.Closed += OnMainWindowClosed;
+        window.Activate();
 
-        StartExplorerNamedPipeListener(_mainWindow.SessionId);
+        List<AppActivationArguments>? bufferedActivations;
+        lock (_pendingActivationsLock)
+        {
+            _mainWindow = window;
+            bufferedActivations = _pendingRedirectedActivations;
+            _pendingRedirectedActivations = null;
+        }
+
+        StartExplorerNamedPipeListener(window.SessionId);
         try
         {
             await DispatchActivationAsync(activated, isRedirected: false);
@@ -95,19 +114,33 @@ public partial class App : Application
         {
             Debug.WriteLine($"Initial activation dispatch failed: {ex.Message}");
         }
+
+        if (bufferedActivations is { Count: > 0 } && !window.IsClosed)
+        {
+            foreach (AppActivationArguments pending in bufferedActivations)
+            {
+                if (window.IsClosed)
+                {
+                    break;
+                }
+
+                try
+                {
+                    window.BringToForeground();
+                    await DispatchActivationAsync(pending, isRedirected: true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Buffered redirected activation dispatch failed: {ex.Message}");
+                }
+            }
+        }
     }
 
-    private static async Task ForwardShareTargetToRunningInstanceAsync(ShareOperation shareOperation)
+    private static async Task<bool> TrySendNamedPipeFrameAsync(byte[] frame)
     {
-        bool dataRetrieved = false;
         try
         {
-            shareOperation.ReportStarted();
-            ShareTargetInput input = await ExtractShareTargetInputAsync(shareOperation.Data);
-            shareOperation.ReportDataRetrieved();
-            dataRetrieved = true;
-
-            byte[] frame = ShareTargetRouter.BuildEnvelopeFrame(input, (uint)Environment.ProcessId);
             uint sessionId = 0;
             if (OperatingSystem.IsWindows()
                 && !NativeBridge.ProcessIdToSessionId((uint)Environment.ProcessId, out sessionId))
@@ -122,9 +155,58 @@ public partial class App : Application
                 pipeName,
                 PipeDirection.Out,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            await client.ConnectAsync(cts.Token);
-            await client.WriteAsync(frame, cts.Token);
-            await client.FlushAsync(cts.Token);
+            await client.ConnectAsync(cts.Token).ConfigureAwait(false);
+            await client.WriteAsync(frame, cts.Token).ConfigureAwait(false);
+            await client.FlushAsync(cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Named pipe forwarding failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static async Task<bool> TryForwardCliExplorerSendToRunningInstanceAsync(AppActivationArguments activated)
+    {
+        try
+        {
+            string[] rawArgs = ExtractLaunchArguments(activated, isRedirected: false);
+            if (rawArgs.Length == 0)
+            {
+                return false;
+            }
+
+            LaunchAction action = WindowActivationCoordinator.ClassifyLaunchArguments(rawArgs);
+            if (action.Kind != LaunchActionKind.ExplorerSend || action.Paths is not { Count: > 0 })
+            {
+                return false;
+            }
+
+            byte[] frame = NativeBridge.BuildFramedExplorerSendEnvelope(
+                action.Paths,
+                (uint)Environment.ProcessId);
+            return await TrySendNamedPipeFrameAsync(frame).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Warm CLI ExplorerSend forwarding failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static async Task ForwardShareTargetToRunningInstanceAsync(ShareOperation shareOperation)
+    {
+        bool dataRetrieved = false;
+        try
+        {
+            shareOperation.ReportStarted();
+            ShareTargetInput input = await ExtractShareTargetInputAsync(shareOperation.Data);
+            shareOperation.ReportDataRetrieved();
+            dataRetrieved = true;
+
+            byte[] frame = ShareTargetRouter.BuildEnvelopeFrame(input, (uint)Environment.ProcessId);
+            _ = await TrySendNamedPipeFrameAsync(frame);
         }
         catch (Exception ex)
         {
@@ -157,8 +239,18 @@ public partial class App : Application
 
     private void OnRedirectedActivation(object? sender, AppActivationArguments e)
     {
-        MainWindow? window = _mainWindow;
-        if (window is null || window.IsClosed)
+        MainWindow? window;
+        lock (_pendingActivationsLock)
+        {
+            window = _mainWindow;
+            if (window is null)
+            {
+                _pendingRedirectedActivations?.Add(e);
+                return;
+            }
+        }
+
+        if (window.IsClosed)
         {
             return;
         }
@@ -250,125 +342,37 @@ public partial class App : Application
         if (!isRedirected)
         {
             string[] cliArgs = Environment.GetCommandLineArgs();
-            return cliArgs.Length > 1 ? cliArgs.AsSpan(1).ToArray() : [];
+            string[] rawArgs;
+            if (cliArgs.Length > 1)
+            {
+                rawArgs = cliArgs.AsSpan(1).ToArray();
+            }
+            else if (activation.Data is ILaunchActivatedEventArgs coldLaunchArgs
+                && !string.IsNullOrWhiteSpace(coldLaunchArgs.Arguments))
+            {
+                rawArgs = WindowActivationCoordinator.SplitWin32CommandLineArgs(
+                    coldLaunchArgs.Arguments,
+                    Environment.ProcessPath);
+            }
+            else
+            {
+                return [];
+            }
+
+            return WindowActivationCoordinator.ResolveRelativeCliPaths(
+                rawArgs,
+                Environment.CurrentDirectory);
         }
 
         if (activation.Data is ILaunchActivatedEventArgs launchArgs
             && !string.IsNullOrWhiteSpace(launchArgs.Arguments))
         {
-            return SplitWin32CommandLineArgs(launchArgs.Arguments);
+            return WindowActivationCoordinator.SplitWin32CommandLineArgs(
+                launchArgs.Arguments,
+                Environment.ProcessPath);
         }
 
         return [];
-    }
-
-    /// <summary>
-    /// Deterministic <c>CommandLineToArgvW</c>-compatible splitter for redirected
-    /// <see cref="ILaunchActivatedEventArgs.Arguments"/> without calling
-    /// <c>Environment.GetCommandLineArgs()</c> (which returns the primary process's
-    /// original arguments instead of the secondary activation's arguments).
-    /// </summary>
-    internal static string[] SplitWin32CommandLineArgs(string commandLine)
-    {
-        if (string.IsNullOrWhiteSpace(commandLine))
-        {
-            return [];
-        }
-
-        List<string> tokens = [];
-        int idx = 0;
-        int len = commandLine.Length;
-
-        while (idx < len)
-        {
-            while (idx < len && (commandLine[idx] == ' ' || commandLine[idx] == '\t'))
-            {
-                idx++;
-            }
-
-            if (idx >= len)
-            {
-                break;
-            }
-
-            StringBuilder current = new();
-            bool inQuotes = false;
-            int backslashes = 0;
-
-            while (idx < len)
-            {
-                char ch = commandLine[idx++];
-                if (ch == '\\')
-                {
-                    backslashes++;
-                    continue;
-                }
-
-                if (ch == '"')
-                {
-                    current.Append('\\', backslashes / 2);
-                    if ((backslashes & 1) == 0)
-                    {
-                        if (inQuotes && idx < len && commandLine[idx] == '"')
-                        {
-                            idx++;
-                            current.Append('"');
-                        }
-                        else
-                        {
-                            inQuotes = !inQuotes;
-                        }
-                    }
-                    else
-                    {
-                        current.Append('"');
-                    }
-
-                    backslashes = 0;
-                    continue;
-                }
-
-                if (backslashes > 0)
-                {
-                    current.Append('\\', backslashes);
-                    backslashes = 0;
-                }
-
-                if (!inQuotes && (ch == ' ' || ch == '\t'))
-                {
-                    break;
-                }
-
-                current.Append(ch);
-            }
-
-            if (backslashes > 0)
-            {
-                current.Append('\\', backslashes);
-            }
-
-            tokens.Add(current.ToString());
-        }
-
-        if (tokens.Count > 0)
-        {
-            ReadOnlySpan<char> argv0 = GetWin32FileName(tokens[0]);
-            if (argv0.Equals("totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase)
-                || argv0.Equals("totaldrop-winui", StringComparison.OrdinalIgnoreCase)
-                || argv0.Equals("totaldrop.exe", StringComparison.OrdinalIgnoreCase)
-                || argv0.Equals("totaldrop", StringComparison.OrdinalIgnoreCase))
-            {
-                tokens.RemoveAt(0);
-            }
-        }
-
-        return [.. tokens];
-    }
-
-    private static ReadOnlySpan<char> GetWin32FileName(string path)
-    {
-        int sep = path.AsSpan().LastIndexOfAny('\\', '/');
-        return sep >= 0 ? path.AsSpan(sep + 1) : path.AsSpan();
     }
 
     private async Task HandleShareTargetAsync(ShareOperation shareOperation)
@@ -394,12 +398,14 @@ public partial class App : Application
         if (data.Contains(StandardDataFormats.StorageItems))
         {
             IReadOnlyList<IStorageItem> items = await data.GetStorageItemsAsync();
-            List<string> paths = new(items.Count);
-            foreach (IStorageItem item in items)
+            int limit = Math.Min(items.Count, MaxShareTargetItems + 1);
+            List<string> paths = new(limit);
+            for (int index = 0; index < items.Count && paths.Count <= MaxShareTargetItems; index++)
             {
-                if (!string.IsNullOrWhiteSpace(item.Path))
+                string? path = items[index].Path;
+                if (!string.IsNullOrWhiteSpace(path))
                 {
-                    paths.Add(item.Path);
+                    paths.Add(path);
                 }
             }
 
@@ -673,8 +679,14 @@ public partial class App : Application
 
         ipcCts?.Dispose();
 
-        MainWindow? window = _mainWindow;
-        _mainWindow = null;
+        MainWindow? window;
+        lock (_pendingActivationsLock)
+        {
+            window = _mainWindow;
+            _mainWindow = null;
+            _pendingRedirectedActivations = null;
+        }
+
         if (window is not null)
         {
             window.Closed -= OnMainWindowClosed;

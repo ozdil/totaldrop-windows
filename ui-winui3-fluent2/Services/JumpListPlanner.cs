@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers;
+using System.Globalization;
 using System.Text;
 using TotalDrop.WinUI.Interop;
 
@@ -25,73 +27,134 @@ public static class JumpListPlanner
     public const string ClipboardScreenArg = "--screen=clipboard";
     public const string ReceiveScreenArg = "--screen=receive";
 
+    /// <summary>English fallback labels (match <c>app_en.arb</c>) used when a bundle string is unusable.</summary>
+    internal const string FallbackSendLabel = "Send files";
+    internal const string FallbackClipboardLabel = "Send clipboard";
+    internal const string FallbackReceiveLabel = "Receive files";
+    internal const string FinalFallbackLabel = "TotalDrop";
+
     /// <summary>
     /// Builds the 3 canonical JumpList tasks (Send, Send from clipboard, Receive)
-    /// from the active localized UI bundle, stripping any control or Bidi characters.
+    /// from the active localized UI bundle, stripping control, format, Bidi,
+    /// noncharacter, tag, and unpaired-surrogate code units. A <c>null</c> bundle
+    /// yields the English fallback labels.
     /// </summary>
-    public static IReadOnlyList<JumpListTaskDescriptor> BuildTasks(BridgeUiBundleDto bundle)
+    public static IReadOnlyList<JumpListTaskDescriptor> BuildTasks(BridgeUiBundleDto? bundle)
     {
-        ArgumentNullException.ThrowIfNull(bundle);
+        string sendLabel = SanitizeLabel(bundle?.SendTitle, FallbackSendLabel);
+        string clipboardLabel = SanitizeLabel(bundle?.SendClipboard, FallbackClipboardLabel);
+        string receiveLabel = SanitizeLabel(bundle?.ReceiveTitle, FallbackReceiveLabel);
 
         return
         [
             new JumpListTaskDescriptor(
                 Arguments: SendScreenArg,
-                DisplayName: SanitizeLabel(bundle.SendTitle, "Send"),
-                Description: SanitizeLabel(bundle.HomeSendBody, bundle.SendTitle)),
+                DisplayName: sendLabel,
+                Description: SanitizeLabel(bundle?.HomeSendBody, sendLabel)),
             new JumpListTaskDescriptor(
                 Arguments: ClipboardScreenArg,
-                DisplayName: SanitizeLabel(bundle.SendClipboard, "Send from clipboard"),
-                Description: SanitizeLabel(bundle.SendTextHint, bundle.SendClipboard)),
+                DisplayName: clipboardLabel,
+                Description: SanitizeLabel(bundle?.SendTextHint, clipboardLabel)),
             new JumpListTaskDescriptor(
                 Arguments: ReceiveScreenArg,
-                DisplayName: SanitizeLabel(bundle.ReceiveTitle, "Receive"),
-                Description: SanitizeLabel(bundle.HomeReceiveBody, bundle.ReceiveTitle)),
+                DisplayName: receiveLabel,
+                Description: SanitizeLabel(bundle?.HomeReceiveBody, receiveLabel)),
         ];
     }
 
-    internal static string SanitizeLabel(string? raw, string fallback)
+    internal static string SanitizeLabel(string? raw, string? fallback)
     {
         string cleaned = StripUnsafeChars(raw);
-        if (!string.IsNullOrEmpty(cleaned))
+        if (cleaned.Length > 0)
         {
             return cleaned;
         }
 
         string cleanFallback = StripUnsafeChars(fallback);
-        return string.IsNullOrEmpty(cleanFallback) ? "TotalDrop" : cleanFallback;
+        return cleanFallback.Length > 0 ? cleanFallback : FinalFallbackLabel;
     }
 
-    private static string StripUnsafeChars(string? raw)
+    /// <summary>
+    /// Walks UTF-16 explicitly so unpaired surrogates are dropped (never turned
+    /// into U+FFFD), keeps ZWNJ/ZWJ required by Persian/Arabic/Indic shaping,
+    /// maps CR/LF/TAB to spaces, strips every other Cc/Cf/Zl/Zp code point,
+    /// noncharacters, and the U+E0000..U+E0FFF tag/variation plane, then
+    /// collapses runs of whitespace.
+    /// </summary>
+    internal static string StripUnsafeChars(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (string.IsNullOrEmpty(raw))
         {
             return string.Empty;
         }
 
         StringBuilder sb = new(raw.Length);
-        foreach (Rune rune in raw.EnumerateRunes())
+        bool pendingSpace = false;
+        Span<char> buffer = stackalloc char[2];
+        ReadOnlySpan<char> remaining = raw.AsSpan();
+        while (!remaining.IsEmpty)
         {
+            OperationStatus status = Rune.DecodeFromUtf16(remaining, out Rune rune, out int consumed);
+            if (consumed <= 0)
+            {
+                break;
+            }
+
+            remaining = remaining[consumed..];
+            if (status != OperationStatus.Done)
+            {
+                // Unpaired surrogate or invalid sequence: drop silently.
+                continue;
+            }
+
             int cp = rune.Value;
-            if (Rune.IsControl(rune)
-                || cp == 0x00AD
-                || cp == 0x061C
-                || cp == 0x180E
-                || (cp >= 0x200B && cp <= 0x200F)
-                || (cp >= 0x2028 && cp <= 0x202E)
-                || (cp >= 0x2060 && cp <= 0x206F)
+            if (cp is '\r' or '\n' or '\t' || (Rune.IsWhiteSpace(rune) && !IsStrippedCategory(rune)))
+            {
+                pendingSpace = sb.Length > 0;
+                continue;
+            }
+
+            if (cp is 0x200C or 0x200D)
+            {
+                AppendPendingSpace(sb, ref pendingSpace);
+                sb.Append((char)cp);
+                continue;
+            }
+
+            if (IsStrippedCategory(rune)
                 || (cp >= 0xFDD0 && cp <= 0xFDEF)
-                || cp == 0xFEFF
-                || (cp >= 0xFFF9 && cp <= 0xFFFB)
-                || (cp >= 0xE0000 && cp <= 0xE0FFF)
-                || (cp & 0xFFFE) == 0xFFFE)
+                || (cp & 0xFFFE) == 0xFFFE
+                || (cp >= 0xE0000 && cp <= 0xE0FFF))
             {
                 continue;
             }
 
-            sb.Append(rune.ToString());
+            AppendPendingSpace(sb, ref pendingSpace);
+            int written = rune.EncodeToUtf16(buffer);
+            sb.Append(buffer[..written]);
         }
 
-        return sb.ToString().Trim();
+        return sb.ToString();
+    }
+
+    private static void AppendPendingSpace(StringBuilder sb, ref bool pendingSpace)
+    {
+        if (pendingSpace && sb.Length > 0)
+        {
+            sb.Append(' ');
+        }
+
+        pendingSpace = false;
+    }
+
+    private static bool IsStrippedCategory(Rune rune)
+    {
+        UnicodeCategory category = Rune.GetUnicodeCategory(rune);
+        return category is UnicodeCategory.Control
+            or UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator
+            or UnicodeCategory.Surrogate
+            or UnicodeCategory.PrivateUse;
     }
 }

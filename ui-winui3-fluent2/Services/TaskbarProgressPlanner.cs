@@ -38,8 +38,11 @@ public static class TaskbarProgressPlanner
     /// lifecycle stages. Active byte transfers take priority, followed by pending
     /// incoming offers (amber <see cref="TaskbarProgressMode.Paused"/>), connecting
     /// or waiting states (<see cref="TaskbarProgressMode.Indeterminate"/>), and
-    /// background failures (red <see cref="TaskbarProgressMode.Error"/> cleared once
-    /// the window regains focus).
+    /// background failures (red <see cref="TaskbarProgressMode.Error"/>). The error
+    /// state is shown only for a failure that happened while the window was in the
+    /// background (<paramref name="hasUnseenBackgroundFailure"/>) and is cleared once
+    /// the window regains focus; merely deactivating the window after the user has
+    /// already seen a failure never turns the taskbar button red.
     /// </summary>
     public static TaskbarProgressSnapshot Compute(
         TransferLifecycleStage sendStage,
@@ -48,7 +51,8 @@ public static class TaskbarProgressPlanner
         TransferLifecycleStage recvStage,
         ulong recvDoneBytes,
         ulong recvTotalBytes,
-        bool windowActive)
+        bool windowActive,
+        bool hasUnseenBackgroundFailure)
     {
         if (sendStage == TransferLifecycleStage.Transferring)
         {
@@ -73,6 +77,7 @@ public static class TaskbarProgressPlanner
         }
 
         if (!windowActive
+            && hasUnseenBackgroundFailure
             && (sendStage == TransferLifecycleStage.Failed || recvStage == TransferLifecycleStage.Failed))
         {
             return new TaskbarProgressSnapshot(TaskbarProgressMode.Error, 1, 1);
