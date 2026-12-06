@@ -21,7 +21,6 @@ using Windows.Storage;
 using Windows.System;
 using Windows.System.UserProfile;
 using Windows.UI;
-using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using WinRT.Interop;
 
@@ -1754,7 +1753,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private static bool IsKeyDown(VirtualKey key) =>
-        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down)
+        == Windows.UI.Core.CoreVirtualKeyStates.Down;
 
     private bool IsTextEditingElementFocused()
     {
