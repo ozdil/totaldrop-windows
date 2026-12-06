@@ -30,6 +30,7 @@ public partial class App : Application
 {
     private const string SingleInstanceKey = "app.totaldrop.TotalDrop.Main";
     private const int NamedPipeChunkBytes = 16 * 1024;
+    private const int MaxFirstPipeRetryAttempts = 5;
     private static readonly TimeSpan NamedPipeReadTimeout = TimeSpan.FromSeconds(5);
 
     private MainWindow? _mainWindow;
@@ -344,9 +345,10 @@ public partial class App : Application
 
     /// <summary>
     /// Listens on <c>\\.\pipe\LOCAL\app.totaldrop.TotalDrop.v1.&lt;SessionId&gt;</c>
-    /// restricted to the current Windows user (<see cref="PipeOptions.CurrentUserOnly"/>)
-    /// and streams raw byte chunks + 0-byte EOF flush directly into Rust
-    /// <c>totaldrop_win_router_ingest_ipc_bytes_json</c> (zero C# JSON/framing parsing).
+    /// restricted strictly to the current Windows user (<see cref="PipeOptions.CurrentUserOnly"/>)
+    /// and exclusive first-instance creation (<see cref="PipeOptions.FirstPipeInstance"/>,
+    /// <c>maxNumberOfServerInstances: 1</c>), streaming raw byte chunks + 0-byte EOF flush
+    /// directly into Rust <c>totaldrop_win_router_ingest_ipc_bytes_json</c> (zero C# JSON/framing parsing).
     /// </summary>
     private void StartExplorerNamedPipeListener(uint sessionId)
     {
@@ -358,69 +360,102 @@ public partial class App : Application
         _ = Task.Run(async () =>
         {
             byte[] buffer = new byte[NamedPipeChunkBytes];
+            int firstPipeFailures = 0;
 
             while (!token.IsCancellationRequested)
             {
+                NamedPipeServerStream? server = null;
                 try
                 {
-                    await using NamedPipeServerStream server = new(
+                    // Enforce FILE_FLAG_FIRST_PIPE_INSTANCE with maxNumberOfServerInstances = 1 so
+                    // TotalDrop strictly owns the pipe's CurrentUserOnly DACL and fails closed if
+                    // another process pre-created (squatted) the pipe name.
+                    server = new NamedPipeServerStream(
                         pipeName,
                         PipeDirection.In,
-                        NamedPipeServerStream.MaxAllowedServerInstances,
+                        1,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+                    firstPipeFailures = 0;
 
-                    await server.WaitForConnectionAsync(token).ConfigureAwait(false);
-
-                    MainWindow? window = _mainWindow;
-                    if (window is null)
+                    while (!token.IsCancellationRequested)
                     {
-                        continue;
-                    }
-
-                    await window.AcquireRouterStreamGateAsync(token).ConfigureAwait(false);
-                    bool needsEofFlush = false;
-                    try
-                    {
-                        using CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        connCts.CancelAfter(NamedPipeReadTimeout);
-
-                        while (!token.IsCancellationRequested)
-                        {
-                            int bytesRead = await server
-                                .ReadAsync(buffer.AsMemory(0, buffer.Length), connCts.Token)
-                                .ConfigureAwait(false);
-                            if (bytesRead == 0)
-                            {
-                                // Clean EOF flush: validates no truncated header or partial frame remains.
-                                needsEofFlush = false;
-                                _ = DispatchNamedPipeChunk(window, ReadOnlySpan<byte>.Empty);
-                                break;
-                            }
-
-                            needsEofFlush = true;
-                            if (!DispatchNamedPipeChunk(window, buffer.AsSpan(0, bytesRead)))
-                            {
-                                // Rust rejected oversized (>4 MiB) or malformed frame and reset its decoder.
-                                needsEofFlush = false;
-                                break;
-                            }
-                        }
-                    }
-                    finally
-                    {
+                        await server.WaitForConnectionAsync(token).ConfigureAwait(false);
                         try
                         {
-                            if (needsEofFlush)
+                            MainWindow? window = _mainWindow;
+                            if (window is null)
                             {
-                                // Abrupt IOException, timeout, or cancellation mid-frame: flush 0-byte EOF
-                                // before releasing the gate so Rust resets IpcFrameDecoder cleanly (F-01).
-                                _ = window.TryIngestNamedPipeChunk(ReadOnlySpan<byte>.Empty, out _);
+                                continue;
+                            }
+
+                            await window.AcquireRouterStreamGateAsync(token).ConfigureAwait(false);
+                            bool needsEofFlush = false;
+                            try
+                            {
+                                using CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                                connCts.CancelAfter(NamedPipeReadTimeout);
+
+                                while (!token.IsCancellationRequested)
+                                {
+                                    int bytesRead = await server
+                                        .ReadAsync(buffer.AsMemory(0, buffer.Length), connCts.Token)
+                                        .ConfigureAwait(false);
+                                    if (bytesRead == 0)
+                                    {
+                                        // Clean EOF flush: validates no truncated header or partial frame remains.
+                                        needsEofFlush = false;
+                                        _ = DispatchNamedPipeChunk(window, ReadOnlySpan<byte>.Empty);
+                                        break;
+                                    }
+
+                                    needsEofFlush = true;
+                                    if (!DispatchNamedPipeChunk(window, buffer.AsSpan(0, bytesRead)))
+                                    {
+                                        // Rust rejected oversized (>4 MiB) or malformed frame and reset its decoder.
+                                        needsEofFlush = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                            {
+                                Debug.WriteLine("Explorer IPC listener connection timed out.");
+                            }
+                            catch (IOException ex)
+                            {
+                                Debug.WriteLine($"Explorer IPC connection warning: {ex.Message}");
+                            }
+                            finally
+                            {
+                                try
+                                {
+                                    if (needsEofFlush)
+                                    {
+                                        // Abrupt IOException, timeout, or cancellation mid-frame: flush 0-byte EOF
+                                        // before releasing the gate so Rust resets IpcFrameDecoder cleanly (F-01).
+                                        _ = window.TryIngestNamedPipeChunk(ReadOnlySpan<byte>.Empty, out _);
+                                    }
+                                }
+                                finally
+                                {
+                                    window.ReleaseRouterStreamGate();
+                                }
                             }
                         }
                         finally
                         {
-                            window.ReleaseRouterStreamGate();
+                            if (server.IsConnected)
+                            {
+                                try
+                                {
+                                    server.Disconnect();
+                                }
+                                catch (IOException)
+                                {
+                                    // Client disconnected concurrently before Disconnect().
+                                }
+                            }
                         }
                     }
                 }
@@ -428,9 +463,27 @@ public partial class App : Application
                 {
                     break;
                 }
-                catch (OperationCanceledException)
+                catch (UnauthorizedAccessException ex)
                 {
-                    Debug.WriteLine("Explorer IPC listener connection timed out.");
+                    // FirstPipeInstance denied: either a previous instance is still exiting or
+                    // another process squatted the pipe name. Retry briefly, then fail closed
+                    // without ever dropping FirstPipeInstance or CurrentUserOnly.
+                    firstPipeFailures++;
+                    Debug.WriteLine(
+                        $"Explorer IPC listener FirstPipeInstance denied (attempt {firstPipeFailures}/{MaxFirstPipeRetryAttempts}): {ex.Message}");
+                    if (firstPipeFailures >= MaxFirstPipeRetryAttempts)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        await Task.Delay(200, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -442,6 +495,13 @@ public partial class App : Application
                     catch (OperationCanceledException)
                     {
                         break;
+                    }
+                }
+                finally
+                {
+                    if (server is not null)
+                    {
+                        await server.DisposeAsync().ConfigureAwait(false);
                     }
                 }
             }
