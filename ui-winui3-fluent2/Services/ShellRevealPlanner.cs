@@ -190,7 +190,13 @@ public static class ShellRevealPlanner
         try
         {
             FileAttributes attrs = File.GetAttributes(path);
-            return (attrs & FileAttributes.ReparsePoint) != 0;
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+
+            return new FileInfo(path).LinkTarget is not null
+                || new DirectoryInfo(path).LinkTarget is not null;
         }
         catch (Exception)
         {

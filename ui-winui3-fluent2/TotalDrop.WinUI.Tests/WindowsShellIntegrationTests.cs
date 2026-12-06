@@ -268,6 +268,12 @@ public sealed class WindowsShellIntegrationTests
         Assert.Equal(600, shrunk.Height);
         Assert.Equal(0, shrunk.X);
         Assert.Equal(0, shrunk.Y);
+
+        // Minimum window size scales with DPI and clamps to compact display work area.
+        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(1.0));
+        Assert.Equal((720, 660), WindowBoundsPlanner.ComputeMinimumSize(1.5));
+        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(double.NaN));
+        Assert.Equal((400, 360), WindowBoundsPlanner.ComputeMinimumSize(1.5, new WindowRect(0, 0, 400, 360)));
     }
 
     [Fact]

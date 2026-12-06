@@ -13,11 +13,11 @@ namespace TotalDrop.WinUI.Services;
 /// </summary>
 public sealed partial class NotificationService : IDisposable
 {
-    private readonly Action _onActivateWindow;
+    private readonly Action<string?> _onActivateWindow;
     private bool _registered;
     private bool _disposed;
 
-    public NotificationService(Action onActivateWindow)
+    public NotificationService(Action<string?> onActivateWindow)
     {
         _onActivateWindow = onActivateWindow;
     }
@@ -82,7 +82,7 @@ public sealed partial class NotificationService : IDisposable
 
     private void OnNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
     {
-        _onActivateWindow();
+        _onActivateWindow(args.Argument);
     }
 
     public void Dispose()
