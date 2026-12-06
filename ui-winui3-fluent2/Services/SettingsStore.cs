@@ -34,6 +34,9 @@ public sealed partial class SettingsStore
 
     private const int MoveRetryAttempts = 3;
     private const int MoveRetryDelayMilliseconds = 25;
+    private const int Win32ErrorAccessDenied = 5;
+    private const int Win32ErrorSharingViolation = 32;
+    private const int Win32ErrorLockViolation = 33;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly TimeSpan StaleTempFileAge = TimeSpan.FromMinutes(10);
@@ -619,6 +622,12 @@ public sealed partial class SettingsStore
                 0);
             if (rawHandle == 0 || rawHandle == -1)
             {
+                int win32Error = Marshal.GetLastPInvokeError();
+                if (win32Error is Win32ErrorAccessDenied or Win32ErrorSharingViolation or Win32ErrorLockViolation)
+                {
+                    throw new IOException($"Transient Win32 error {win32Error} while reading settings.");
+                }
+
                 return null;
             }
 
