@@ -168,10 +168,9 @@ public sealed class WindowsM3IntegrationTests
             bool eofOk = NativeBridge.TryIngestRouterIpcBytes(routerId, ReadOnlySpan<byte>.Empty, out _, out BridgeErrorDto? eofErr);
             Assert.False(eofOk);
             Assert.Equal("malformed_ipc_frame", eofErr?.Kind);
-            if (server.IsConnected)
-            {
-                server.Disconnect();
-            }
+            // Always call Disconnect() even after client EOF (PipeState.Broken sets IsConnected == false)
+            // so Win32 DisconnectNamedPipe resets the persistent FirstPipeInstance handle for Connection 2.
+            server.Disconnect();
 
             // Connection 2: valid frame immediately after Disconnect() on the same persistent server MUST succeed.
             Task conn2 = server.WaitForConnectionAsync(cts.Token);
