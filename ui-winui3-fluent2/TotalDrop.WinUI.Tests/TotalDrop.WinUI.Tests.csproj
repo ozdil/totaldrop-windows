@@ -15,6 +15,8 @@
   <ItemGroup>
     <Compile Include="..\AssemblyInfo.cs" Link="App\AssemblyInfo.cs" />
     <Compile Include="..\Interop\NativeBridge.cs" Link="App\Interop\NativeBridge.cs" />
+    <Compile Include="..\Interop\WindowsShellReveal.cs" Link="App\Interop\WindowsShellReveal.cs" />
+    <Compile Include="..\Interop\WindowsTaskbar.cs" Link="App\Interop\WindowsTaskbar.cs" />
     <Compile Include="..\Services\SettingsStore.cs" Link="App\Services\SettingsStore.cs" />
     <Compile Include="..\Services\NotificationPlanner.cs" Link="App\Services\NotificationPlanner.cs" />
     <Compile Include="..\Services\WakeLockService.cs" Link="App\Services\WakeLockService.cs" />
@@ -22,6 +24,7 @@
     <Compile Include="..\Services\WindowActivationCoordinator.cs" Link="App\Services\WindowActivationCoordinator.cs" />
     <Compile Include="..\Services\TaskbarProgressPlanner.cs" Link="App\Services\TaskbarProgressPlanner.cs" />
     <Compile Include="..\Services\JumpListPlanner.cs" Link="App\Services\JumpListPlanner.cs" />
+    <Compile Include="..\Services\ReparsePointInspector.cs" Link="App\Services\ReparsePointInspector.cs" />
     <Compile Include="..\Services\ShellRevealPlanner.cs" Link="App\Services\ShellRevealPlanner.cs" />
     <Compile Include="..\Services\WindowBoundsPlanner.cs" Link="App\Services\WindowBoundsPlanner.cs" />
   </ItemGroup>

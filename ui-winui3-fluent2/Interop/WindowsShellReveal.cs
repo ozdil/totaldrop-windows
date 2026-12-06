@@ -8,22 +8,44 @@ namespace TotalDrop.WinUI.Interop;
 
 /// <summary>
 /// Native AOT-safe Windows File Explorer item reveal helper using
-/// <c>shell32.dll</c> <c>SHOpenFolderAndSelectItems</c>. Opens File Explorer with
-/// received or selected files highlighted directly inside their containing folder,
-/// strictly path-confined via <see cref="ShellRevealPlanner"/>.
+/// <c>shell32.dll</c> <c>SHParseDisplayName</c> + <c>SHOpenFolderAndSelectItems</c>.
+/// Opens File Explorer with received or selected files highlighted directly
+/// inside their containing folder, strictly path-confined via
+/// <see cref="ShellRevealPlanner"/>. Returns a structured
+/// <see cref="ShellRevealOutcome"/> so callers only fall back to opening a
+/// folder that passed confinement (never a rejected one).
 /// </summary>
 internal static unsafe partial class WindowsShellReveal
 {
+    private const uint SfgaoFilesystem = 0x40000000;
+
     [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial nint ILCreateFromPathW(string pszPath);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int SHParseDisplayName(
+        string pszName,
+        nint pbc,
+        out nint ppidl,
+        uint sfgaoIn,
+        out uint psfgaoOut);
 
     [LibraryImport("shell32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint ILFindLastID(nint pidl);
 
     [LibraryImport("shell32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ILIsParent(
+        nint pidlParent,
+        nint pidlBelow,
+        [MarshalAs(UnmanagedType.Bool)] bool fImmediate);
+
+    [LibraryImport("shell32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial void ILFree(nint pidl);
 
     [LibraryImport("shell32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int SHOpenFolderAndSelectItems(
         nint pidlFolder,
         uint cidl,
@@ -32,63 +54,104 @@ internal static unsafe partial class WindowsShellReveal
 
     /// <summary>
     /// Opens File Explorer at <paramref name="savedToFolder"/> with validated
-    /// received <paramref name="placedItems"/> highlighted. Returns
-    /// <see langword="false"/> if shell reveal is unavailable or no direct child
-    /// items were resolved so the caller can fall back to
-    /// <c>Launcher.LaunchFolderPathAsync</c>.
+    /// received <paramref name="placedItems"/> highlighted.
+    /// <paramref name="validatedFolder"/> is non-null only when the folder passed
+    /// confinement (outcomes <see cref="ShellRevealOutcome.Revealed"/> and
+    /// <see cref="ShellRevealOutcome.FallbackFolderSafe"/>).
     /// </summary>
-    public static bool TryRevealItemsInFolder(
+    public static ShellRevealOutcome TryRevealItemsInFolder(
         string? savedToFolder,
-        IReadOnlyList<string>? placedItems)
+        IReadOnlyList<string>? placedItems,
+        out string? validatedFolder)
     {
-        if (!OperatingSystem.IsWindows())
+        ShellRevealPlan? plan;
+        try
         {
-            return false;
+            plan = ShellRevealPlanner.ResolveReceivedItems(savedToFolder, placedItems);
+        }
+        catch (Exception)
+        {
+            plan = null;
         }
 
-        ShellRevealPlan? plan = ShellRevealPlanner.ResolveReceivedItems(savedToFolder, placedItems);
-        return plan is not null && plan.ChildPaths.Count > 0 && TryExecutePlan(plan);
+        return ExecutePlan(plan, out validatedFolder);
     }
 
     /// <summary>
     /// Opens File Explorer at the parent directory of <paramref name="itemPath"/>
     /// with the file or folder highlighted.
     /// </summary>
-    public static bool TryRevealItemInParent(string? itemPath)
+    public static ShellRevealOutcome TryRevealItemInParent(string? itemPath, out string? validatedFolder)
     {
-        if (!OperatingSystem.IsWindows())
+        ShellRevealPlan? plan;
+        try
         {
-            return false;
+            plan = ShellRevealPlanner.ResolveSingleItemInParent(itemPath);
+        }
+        catch (Exception)
+        {
+            plan = null;
         }
 
-        ShellRevealPlan? plan = ShellRevealPlanner.ResolveSingleItemInParent(itemPath);
-        return plan is not null && plan.ChildPaths.Count > 0 && TryExecutePlan(plan);
+        return ExecutePlan(plan, out validatedFolder);
     }
 
-    private static bool TryExecutePlan(ShellRevealPlan plan)
+    private static ShellRevealOutcome ExecutePlan(ShellRevealPlan? plan, out string? validatedFolder)
+    {
+        validatedFolder = null;
+        if (plan is null)
+        {
+            return ShellRevealOutcome.Rejected;
+        }
+
+        string? safeFolder = ShellRevealPlanner.NearestShellAddressableFolder(plan.FolderPath);
+        if (safeFolder is null)
+        {
+            return ShellRevealOutcome.Rejected;
+        }
+
+        validatedFolder = safeFolder;
+        if (!OperatingSystem.IsWindows()
+            || plan.ChildPaths.Count == 0
+            || plan.FolderPath.Length >= ShellRevealPlanner.ShellMaxPath)
+        {
+            return ShellRevealOutcome.FallbackFolderSafe;
+        }
+
+        return TrySelectInShell(plan) ? ShellRevealOutcome.Revealed : ShellRevealOutcome.FallbackFolderSafe;
+    }
+
+    private static bool TrySelectInShell(ShellRevealPlan plan)
     {
         nint folderPidl = 0;
         List<nint> childAbsPidls = new(plan.ChildPaths.Count);
         List<nint> childRelPidls = new(plan.ChildPaths.Count);
         try
         {
-            folderPidl = ILCreateFromPathW(plan.FolderPath);
-            if (folderPidl == 0)
+            if (!TryParseFileSystemPidl(plan.FolderPath, out folderPidl))
             {
                 return false;
             }
 
             foreach (string child in plan.ChildPaths)
             {
-                nint childAbsPidl = ILCreateFromPathW(child);
-                if (childAbsPidl != 0)
+                // SHParseDisplayName rejects `\\?\` and paths beyond MAX_PATH.
+                if (child.Length >= ShellRevealPlanner.ShellMaxPath
+                    || !TryParseFileSystemPidl(child, out nint childAbsPidl))
                 {
-                    childAbsPidls.Add(childAbsPidl);
-                    nint relPidl = ILFindLastID(childAbsPidl);
-                    if (relPidl != 0)
-                    {
-                        childRelPidls.Add(relPidl);
-                    }
+                    continue;
+                }
+
+                childAbsPidls.Add(childAbsPidl);
+                if (!ILIsParent(folderPidl, childAbsPidl, fImmediate: true))
+                {
+                    continue;
+                }
+
+                nint relPidl = ILFindLastID(childAbsPidl);
+                if (relPidl != 0 && *(ushort*)relPidl != 0)
+                {
+                    childRelPidls.Add(relPidl);
                 }
             }
 
@@ -123,5 +186,24 @@ internal static unsafe partial class WindowsShellReveal
                 ILFree(folderPidl);
             }
         }
+    }
+
+    private static bool TryParseFileSystemPidl(string path, out nint pidl)
+    {
+        pidl = 0;
+        int hr = SHParseDisplayName(path, 0, out nint parsed, SfgaoFilesystem, out uint attrs);
+        if (hr < 0 || parsed == 0)
+        {
+            return false;
+        }
+
+        if ((attrs & SfgaoFilesystem) == 0)
+        {
+            ILFree(parsed);
+            return false;
+        }
+
+        pidl = parsed;
+        return true;
     }
 }

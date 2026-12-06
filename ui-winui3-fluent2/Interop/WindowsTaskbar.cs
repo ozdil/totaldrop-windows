@@ -36,6 +36,10 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
         public uint DwTimeout;
     }
 
+    /// <summary>Delay before retrying a failed <c>CoCreateInstance</c>/<c>HrInit</c> (Explorer restart).</summary>
+    private const long InitRetryCooldownMilliseconds = 5_000;
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("ole32.dll")]
     private static partial int CoCreateInstance(
         Guid* rclsid,
@@ -44,28 +48,81 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
         Guid* riid,
         nint* ppv);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll")]
     private static partial int FlashWindowEx(FlashWInfo* pwfi);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint FindWindowW(string? lpClassName, string? lpWindowName);
+
     private nint _taskbarPtr;
-    private bool _initAttempted;
+    private nint _lastTrayHwnd;
+    private long _nextInitAttemptTick;
+    private int _ownerThreadId;
     private bool _disposed;
     private TaskbarProgressSnapshot _lastSnapshot = TaskbarProgressSnapshot.None;
     private bool _hasAppliedSnapshot;
+    private bool _forceNextApply;
+
+    /// <summary>Native <c>FLASHWINFO</c> size; must be 32 bytes on 64-bit Windows.</summary>
+    internal static int FlashWInfoSizeBytes() => sizeof(FlashWInfo);
+
+    /// <summary>
+    /// Forgets the last applied snapshot so the next <see cref="ApplyProgress"/>
+    /// re-sends state (for example after Explorer restarts and recreates the
+    /// taskbar button, or when the window is re-activated).
+    /// </summary>
+    public void InvalidateCache()
+    {
+        _forceNextApply = true;
+    }
 
     /// <summary>
     /// Applies <paramref name="snapshot"/> to the Windows 11 taskbar button for
     /// <paramref name="hwnd"/>. No-ops gracefully when running without Explorer or
-    /// outside Windows.
+    /// outside Windows. The COM pointer is apartment-bound, so calls from any
+    /// thread other than the first (UI) caller are ignored.
     /// </summary>
     public void ApplyProgress(nint hwnd, TaskbarProgressSnapshot snapshot)
     {
-        if (_disposed || hwnd == 0 || !OperatingSystem.IsWindows())
+        if (_disposed || hwnd == 0 || !OperatingSystem.IsWindows() || !IsOwnerThread())
         {
             return;
         }
 
-        if (_hasAppliedSnapshot && snapshot == _lastSnapshot)
+        if (!_hasAppliedSnapshot && snapshot == TaskbarProgressSnapshot.None)
+        {
+            // Nothing applied yet and nothing to show: avoid creating COM objects at startup
+            // (even after InvalidateCache() during initial window activation).
+            _forceNextApply = false;
+            return;
+        }
+
+        // Detect Explorer restart (`Shell_TrayWnd` gets a new HWND when explorer.exe
+        // recreates the taskbar) so progress re-attaches without waiting for focus.
+        nint trayHwnd = FindWindowW("Shell_TrayWnd", null);
+        if (trayHwnd == 0)
+        {
+            // Explorer is currently absent or restarting; retry once the shell is back.
+            return;
+        }
+
+        if (_lastTrayHwnd != 0 && trayHwnd != _lastTrayHwnd)
+        {
+            ReleaseTaskbarList();
+            _hasAppliedSnapshot = false;
+            _forceNextApply = true;
+            _nextInitAttemptTick = 0;
+            _lastTrayHwnd = 0;
+            if (snapshot == TaskbarProgressSnapshot.None)
+            {
+                _forceNextApply = false;
+                return;
+            }
+        }
+
+        if (!_forceNextApply && _hasAppliedSnapshot && snapshot == _lastSnapshot)
         {
             return;
         }
@@ -76,6 +133,7 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
             return;
         }
 
+        bool succeeded = false;
         try
         {
             // ShObjIdl_core.h ITaskbarList3 vtable layout:
@@ -85,29 +143,57 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
             void** vtbl = *(void***)ptr;
             if (vtbl == null)
             {
-                return;
+                succeeded = false;
             }
-
-            delegate* unmanaged[Stdcall]<nint, nint, uint, int> setState =
-                (delegate* unmanaged[Stdcall]<nint, nint, uint, int>)vtbl[10];
-            delegate* unmanaged[Stdcall]<nint, nint, ulong, ulong, int> setValue =
-                (delegate* unmanaged[Stdcall]<nint, nint, ulong, ulong, int>)vtbl[9];
-
-            if (snapshot.Mode is TaskbarProgressMode.Normal or TaskbarProgressMode.Paused or TaskbarProgressMode.Error)
+            else
             {
-                _ = setValue(ptr, hwnd, snapshot.Completed, snapshot.Total);
-            }
+                delegate* unmanaged[Stdcall]<nint, nint, uint, int> setState =
+                    (delegate* unmanaged[Stdcall]<nint, nint, uint, int>)vtbl[10];
+                delegate* unmanaged[Stdcall]<nint, nint, ulong, ulong, int> setValue =
+                    (delegate* unmanaged[Stdcall]<nint, nint, ulong, ulong, int>)vtbl[9];
 
-            int hr = setState(ptr, hwnd, (uint)snapshot.Mode);
-            if (hr >= 0)
-            {
-                _lastSnapshot = snapshot;
-                _hasAppliedSnapshot = true;
+                int hrState;
+                int hrValue = 0;
+                if (snapshot.Mode is TaskbarProgressMode.Paused or TaskbarProgressMode.Error)
+                {
+                    // SetProgressValue switches NoProgress/Indeterminate to Normal, so
+                    // set the paused/error state first to avoid a green flash.
+                    hrState = setState(ptr, hwnd, (uint)snapshot.Mode);
+                    hrValue = setValue(ptr, hwnd, snapshot.Completed, snapshot.Total);
+                }
+                else if (snapshot.Mode == TaskbarProgressMode.Normal)
+                {
+                    hrValue = setValue(ptr, hwnd, snapshot.Completed, snapshot.Total);
+                    hrState = setState(ptr, hwnd, (uint)snapshot.Mode);
+                }
+                else
+                {
+                    hrState = setState(ptr, hwnd, (uint)snapshot.Mode);
+                }
+
+                succeeded = hrState >= 0 && hrValue >= 0;
             }
         }
         catch (Exception)
         {
             // Ignore transient shell/Explorer restart errors.
+        }
+
+        if (succeeded)
+        {
+            _lastSnapshot = snapshot;
+            _hasAppliedSnapshot = true;
+            _forceNextApply = false;
+            _lastTrayHwnd = trayHwnd;
+        }
+        else
+        {
+            // Explorer likely restarted: drop the stale COM object and retry later.
+            ReleaseTaskbarList();
+            _hasAppliedSnapshot = false;
+            _lastTrayHwnd = 0;
+            InvalidateCache();
+            _nextInitAttemptTick = Environment.TickCount64 + InitRetryCooldownMilliseconds;
         }
     }
 
@@ -175,6 +261,23 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
         }
 
         _disposed = true;
+        ReleaseTaskbarList();
+    }
+
+    private bool IsOwnerThread()
+    {
+        int current = Environment.CurrentManagedThreadId;
+        if (_ownerThreadId == 0)
+        {
+            _ownerThreadId = current;
+            return true;
+        }
+
+        return _ownerThreadId == current;
+    }
+
+    private void ReleaseTaskbarList()
+    {
         nint ptr = _taskbarPtr;
         _taskbarPtr = 0;
         if (ptr != 0)
@@ -192,51 +295,64 @@ internal sealed unsafe partial class WindowsTaskbar : IDisposable
 
     private nint EnsureTaskbarList()
     {
-        if (_taskbarPtr != 0 || _initAttempted)
+        if (_taskbarPtr != 0)
         {
             return _taskbarPtr;
         }
 
-        _initAttempted = true;
+        if (Environment.TickCount64 < _nextInitAttemptTick)
+        {
+            return 0;
+        }
+
         nint instance = 0;
+        bool adopted = false;
         try
         {
             Guid clsid = ClsidTaskbarList;
             Guid iid = IidTaskbarList3;
             int hr = CoCreateInstance(&clsid, 0, ClsctxInprocServer, &iid, &instance);
-            if (hr < 0 || instance == 0)
+            if (hr >= 0 && instance != 0)
             {
-                return 0;
+                // Slot 3: ITaskbarList::HrInit().
+                void** vtbl = *(void***)instance;
+                if (vtbl != null)
+                {
+                    delegate* unmanaged[Stdcall]<nint, int> hrInit =
+                        (delegate* unmanaged[Stdcall]<nint, int>)vtbl[3];
+                    if (hrInit(instance) >= 0)
+                    {
+                        _taskbarPtr = instance;
+                        adopted = true;
+                    }
+                }
             }
-
-            // Slot 3: ITaskbarList::HrInit().
-            void** vtbl = *(void***)instance;
-            if (vtbl == null)
-            {
-                Marshal.Release(instance);
-                return 0;
-            }
-
-            delegate* unmanaged[Stdcall]<nint, int> hrInit =
-                (delegate* unmanaged[Stdcall]<nint, int>)vtbl[3];
-            hr = hrInit(instance);
-            if (hr < 0)
-            {
-                Marshal.Release(instance);
-                return 0;
-            }
-
-            _taskbarPtr = instance;
-            return _taskbarPtr;
         }
         catch (Exception)
         {
-            if (instance != 0)
+            // Fall through to cooldown below.
+        }
+        finally
+        {
+            if (!adopted && instance != 0)
             {
-                Marshal.Release(instance);
+                try
+                {
+                    Marshal.Release(instance);
+                }
+                catch (Exception)
+                {
+                    // Ignore COM teardown errors.
+                }
             }
+        }
 
+        if (!adopted)
+        {
+            _nextInitAttemptTick = Environment.TickCount64 + InitRetryCooldownMilliseconds;
             return 0;
         }
+
+        return _taskbarPtr;
     }
 }

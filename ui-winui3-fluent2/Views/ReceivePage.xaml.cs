@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using TotalDrop.WinUI.Interop;
+using TotalDrop.WinUI.Services;
 using TotalDrop.WinUI.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -486,25 +487,35 @@ public sealed partial class ReceivePage : Page
         }
     }
 
+    private bool _isOpeningFolder;
+
     private async void OnOpenFolderClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(ViewModel.SavedToFolder))
+        if (_isOpeningFolder || string.IsNullOrWhiteSpace(ViewModel.SavedToFolder))
         {
             return;
         }
 
-        if (WindowsShellReveal.TryRevealItemsInFolder(ViewModel.SavedToFolder, ViewModel.PlacedItems))
-        {
-            return;
-        }
-
+        _isOpeningFolder = true;
         try
         {
-            _ = await Launcher.LaunchFolderPathAsync(ViewModel.SavedToFolder);
+            ShellRevealOutcome outcome = WindowsShellReveal.TryRevealItemsInFolder(
+                ViewModel.SavedToFolder,
+                ViewModel.PlacedItems,
+                out string? validatedFolder);
+            if (outcome == ShellRevealOutcome.FallbackFolderSafe && !string.IsNullOrEmpty(validatedFolder))
+            {
+                // Only folders that passed full path confinement are ever launched.
+                _ = await Launcher.LaunchFolderPathAsync(validatedFolder);
+            }
         }
         catch (Exception)
         {
             // Ignore shell launch errors if folder was moved after transfer.
+        }
+        finally
+        {
+            _isOpeningFolder = false;
         }
     }
 

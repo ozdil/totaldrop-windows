@@ -886,6 +886,103 @@ def _check_manifest_extensions(rel: str, root: ET.Element, errors: list[str]) ->
                 "under Package/Capabilities"
             )
 
+    check_manifest_attribute_hardening(rel, root, errors, load_resw_keys(REPO_ROOT))
+
+
+MS_RESOURCE_RE = re.compile(r"^ms-resource:Resources/([A-Za-z][A-Za-z0-9_]{0,127})$")
+UAP10_NS_URI = "http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+SHARE_TARGET_DISPLAY_NAME = "ms-resource:Resources/desktopSendWith"
+
+
+def check_manifest_attribute_hardening(
+    rel: str,
+    root: ET.Element,
+    errors: list[str],
+    known_resource_keys: frozenset[str] | set[str] | tuple[str, ...],
+) -> None:
+    """Exact attribute allowlists, IgnorableNamespaces, and ms-resource key existence (BUG-07/BUG-12)."""
+    uap_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10}"
+    uap5_ns = "{http://schemas.microsoft.com/appx/manifest/uap/windows10/5}"
+    uap10_ns = "{" + UAP10_NS_URI + "}"
+    com_ns = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
+    desktop2_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/2}"
+    desktop5_ns = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/5}"
+
+    ignorable = set((root.attrib.get("IgnorableNamespaces") or "").split())
+    for prefix in ("uap5", "uap10"):
+        if prefix not in ignorable:
+            errors.append(f"{rel}: <Package IgnorableNamespaces> must include {prefix!r}")
+
+    def expect_attrs(element: ET.Element, label: str, allowed: set[str]) -> None:
+        actual = set(element.attrib.keys())
+        if actual != allowed:
+            errors.append(
+                f"{rel}: {label} attributes must be exactly {sorted(allowed)!r}, got {sorted(actual)!r}"
+            )
+
+    for element in root.iter(f"{uap5_ns}Extension"):
+        expect_attrs(element, "<uap5:Extension>", {"Category", "Executable", "EntryPoint"})
+    for element in root.iter(f"{uap5_ns}AppExecutionAlias"):
+        expect_attrs(element, "<uap5:AppExecutionAlias>", set())
+    for element in root.iter(f"{uap5_ns}ExecutionAlias"):
+        expect_attrs(element, "<uap5:ExecutionAlias>", {"Alias"})
+        if len(list(element)) != 0:
+            errors.append(f"{rel}: <uap5:ExecutionAlias> must not contain child elements")
+
+    for server_tag, allowed in (
+        (f"{com_ns}ExeServer", {"Id", "DisplayName"}),
+        (f"{com_ns}SurrogateServer", {"Id", "Path", "ThreadingModel"}),
+    ):
+        for server in root.iter(server_tag):
+            for cls in server.findall(f"{com_ns}Class"):
+                expect_attrs(cls, f"<com:Class> under <{server_tag.split('}')[1]}>", allowed)
+    for element in root.iter(f"{desktop5_ns}Verb"):
+        expect_attrs(element, "<desktop5:Verb>", {"Id", "Clsid"})
+    for element in root.iter(f"{desktop2_ns}Rule"):
+        expect_attrs(element, "<desktop2:Rule>", {"Direction", "IPProtocol", "Profile"})
+
+    share_targets = list(root.iter(f"{uap_ns}ShareTarget"))
+    if len(share_targets) != 1:
+        errors.append(f"{rel}: must declare exactly 1 <uap:ShareTarget>, found {len(share_targets)}")
+    for share_target in share_targets:
+        expect_attrs(share_target, "<uap:ShareTarget>", {f"{uap10_ns}DisplayName"})
+        display_name = share_target.attrib.get(f"{uap10_ns}DisplayName")
+        if display_name != SHARE_TARGET_DISPLAY_NAME:
+            errors.append(
+                f"{rel}: <uap:ShareTarget uap10:DisplayName> must be {SHARE_TARGET_DISPLAY_NAME!r}, "
+                f"got {display_name!r}"
+            )
+
+    uap10_elements = [el.tag for el in root.iter() if isinstance(el.tag, str) and el.tag.startswith(uap10_ns)]
+    if uap10_elements:
+        errors.append(f"{rel}: contains unexpected uap10:* elements {uap10_elements!r}")
+
+    known = set(known_resource_keys)
+    for element in root.iter():
+        values = list(element.attrib.values())
+        if element.text:
+            values.append(element.text.strip())
+        for value in values:
+            if "ms-resource:" not in value:
+                continue
+            match = MS_RESOURCE_RE.fullmatch(value)
+            if match is None:
+                errors.append(f"{rel}: malformed ms-resource reference {value!r}")
+            elif match.group(1) not in known:
+                errors.append(f"{rel}: ms-resource key {match.group(1)!r} has no matching resource string")
+
+
+def load_resw_keys(repo_root: Path) -> frozenset[str]:
+    """Return every <data name="..."> key from the English source Resources.resw."""
+    resw = repo_root / "ui-winui3-fluent2" / "Strings" / "en" / "Resources.resw"
+    try:
+        tree = ET.parse(resw)
+    except (OSError, ET.ParseError):
+        return frozenset()
+    return frozenset(
+        name for name in (data.attrib.get("name") for data in tree.getroot().iter("data")) if name
+    )
+
 
 def check_cross_arch_identity_parity(
     x64_label: str,

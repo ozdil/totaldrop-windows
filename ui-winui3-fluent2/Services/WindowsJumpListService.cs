@@ -17,6 +17,12 @@ internal static class WindowsJumpListService
     private static readonly Uri TaskLogoUri = new("ms-appx:///Assets/Square44x44Logo.png");
 
     /// <summary>
+    /// Serializes Load/Clear/Save so rapid locale switches cannot interleave and
+    /// persist a JumpList mixing two languages or duplicated tasks.
+    /// </summary>
+    private static readonly SemaphoreSlim UpdateGate = new(1, 1);
+
+    /// <summary>
     /// Populates the packaged MSIX JumpList from <paramref name="bundle"/>.
     /// Fails silently when unpackaged or when the Shell JumpList service is unavailable.
     /// </summary>
@@ -27,6 +33,7 @@ internal static class WindowsJumpListService
             return;
         }
 
+        await UpdateGate.WaitAsync().ConfigureAwait(false);
         try
         {
             if (!JumpList.IsSupported())
@@ -34,7 +41,7 @@ internal static class WindowsJumpListService
                 return;
             }
 
-            JumpList jumpList = await JumpList.LoadCurrentAsync();
+            JumpList jumpList = await JumpList.LoadCurrentAsync().AsTask().ConfigureAwait(false);
             jumpList.SystemGroupKind = JumpListSystemGroupKind.None;
             jumpList.Items.Clear();
 
@@ -46,11 +53,15 @@ internal static class WindowsJumpListService
                 jumpList.Items.Add(item);
             }
 
-            await jumpList.SaveAsync();
+            await jumpList.SaveAsync().AsTask().ConfigureAwait(false);
         }
         catch (Exception)
         {
             // Ignore unpackaged/headless JumpList errors.
+        }
+        finally
+        {
+            UpdateGate.Release();
         }
     }
 }
