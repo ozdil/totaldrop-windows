@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Text;
 using System.Text.Json;
 using TotalDrop.WinUI.Interop;
 using TotalDrop.WinUI.Services;
@@ -11,6 +12,14 @@ namespace TotalDrop.WinUI.Tests;
 [Collection("FfiShutdown")]
 public sealed class WindowsShellIntegrationTests
 {
+    private static readonly string[] Canonical35Locales =
+    [
+        "ar", "bn", "cs", "da", "de", "el", "en", "es", "fa", "fi",
+        "fr", "he", "hi", "hu", "id", "it", "ja", "ko", "ms", "nb",
+        "nl", "pl", "pt-BR", "pt-PT", "ro", "ru", "sv", "sw", "th", "tr",
+        "uk", "ur", "vi", "zh-Hans", "zh-Hant",
+    ];
+
     private sealed class TempDir : IDisposable
     {
         public string Path { get; }
@@ -39,36 +48,83 @@ public sealed class WindowsShellIntegrationTests
         }
     }
 
+    private static bool TryCreateSymlink(Action createAction)
+    {
+        try
+        {
+            createAction();
+            return true;
+        }
+        catch (Exception ex) when (
+            OperatingSystem.IsWindows()
+            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
+            && ex is UnauthorizedAccessException or IOException)
+        {
+            // Unprivileged local Windows shells without Developer Mode lack SeCreateSymbolicLinkPrivilege.
+            // Linux and Windows CI runners strictly enforce these symlink assertions.
+            return false;
+        }
+    }
+
     [Fact]
-    public void TaskbarProgressPlanner_MapsTransferLifecyclesAndBackgroundError()
+    public void TaskbarProgressPlanner_MapsTransferLifecyclesPrioritiesAndOneShotBackgroundError()
     {
         Assert.Equal(
             TaskbarProgressSnapshot.None,
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Idle, 0, 0,
                 TransferLifecycleStage.Idle, 0, 0,
-                windowActive: true));
+                windowActive: true,
+                hasUnseenBackgroundFailure: false));
+
+        // Preparing, Waiting, Connected, and Connecting all map to Indeterminate.
+        foreach (TransferLifecycleStage sendIndet in new[]
+        {
+            TransferLifecycleStage.Preparing,
+            TransferLifecycleStage.Waiting,
+            TransferLifecycleStage.Connected,
+        })
+        {
+            Assert.Equal(
+                new TaskbarProgressSnapshot(TaskbarProgressMode.Indeterminate, 0, 0),
+                TaskbarProgressPlanner.Compute(
+                    sendIndet, 0, 0,
+                    TransferLifecycleStage.Idle, 0, 0,
+                    windowActive: true,
+                    hasUnseenBackgroundFailure: false));
+        }
 
         Assert.Equal(
             new TaskbarProgressSnapshot(TaskbarProgressMode.Indeterminate, 0, 0),
             TaskbarProgressPlanner.Compute(
-                TransferLifecycleStage.Waiting, 0, 0,
                 TransferLifecycleStage.Idle, 0, 0,
-                windowActive: true));
+                TransferLifecycleStage.Connecting, 0, 0,
+                windowActive: true,
+                hasUnseenBackgroundFailure: false));
 
         Assert.Equal(
             new TaskbarProgressSnapshot(TaskbarProgressMode.Paused, 1, 1),
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Idle, 0, 0,
                 TransferLifecycleStage.Offer, 0, 4096,
-                windowActive: false));
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
 
+        // Priority ordering: active Transferring beats Offer; Offer beats Waiting.
         Assert.Equal(
             new TaskbarProgressSnapshot(TaskbarProgressMode.Normal, 512, 1024),
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Transferring, 512, 1024,
-                TransferLifecycleStage.Idle, 0, 0,
-                windowActive: false));
+                TransferLifecycleStage.Offer, 0, 4096,
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
+        Assert.Equal(
+            new TaskbarProgressSnapshot(TaskbarProgressMode.Paused, 1, 1),
+            TaskbarProgressPlanner.Compute(
+                TransferLifecycleStage.Waiting, 0, 0,
+                TransferLifecycleStage.Offer, 0, 4096,
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
 
         // Done bytes exceeding total are clamped cleanly; zero total uses indeterminate.
         Assert.Equal(
@@ -76,27 +132,63 @@ public sealed class WindowsShellIntegrationTests
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Idle, 0, 0,
                 TransferLifecycleStage.Transferring, 150, 100,
-                windowActive: true));
+                windowActive: true,
+                hasUnseenBackgroundFailure: false));
         Assert.Equal(
             new TaskbarProgressSnapshot(TaskbarProgressMode.Indeterminate, 0, 0),
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Transferring, 0, 0,
                 TransferLifecycleStage.Idle, 0, 0,
-                windowActive: true));
+                windowActive: true,
+                hasUnseenBackgroundFailure: false));
 
-        // Background failure shows red taskbar state until the window regains focus.
+        // Done and Declined clear the taskbar indicator.
+        Assert.Equal(
+            TaskbarProgressSnapshot.None,
+            TaskbarProgressPlanner.Compute(
+                TransferLifecycleStage.Done, 100, 100,
+                TransferLifecycleStage.Declined, 0, 0,
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
+
+        // Unseen background failure shows red taskbar state for both Send and Receive.
         Assert.Equal(
             new TaskbarProgressSnapshot(TaskbarProgressMode.Error, 1, 1),
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Failed, 0, 0,
                 TransferLifecycleStage.Idle, 0, 0,
-                windowActive: false));
+                windowActive: false,
+                hasUnseenBackgroundFailure: true));
+        Assert.Equal(
+            new TaskbarProgressSnapshot(TaskbarProgressMode.Error, 1, 1),
+            TaskbarProgressPlanner.Compute(
+                TransferLifecycleStage.Idle, 0, 0,
+                TransferLifecycleStage.Failed, 0, 0,
+                windowActive: false,
+                hasUnseenBackgroundFailure: true));
+
+        // Focusing the window or Alt-Tabbing away after seeing a failure never resurrects Error (BUG-13).
         Assert.Equal(
             TaskbarProgressSnapshot.None,
             TaskbarProgressPlanner.Compute(
                 TransferLifecycleStage.Failed, 0, 0,
                 TransferLifecycleStage.Idle, 0, 0,
-                windowActive: true));
+                windowActive: true,
+                hasUnseenBackgroundFailure: true));
+        Assert.Equal(
+            TaskbarProgressSnapshot.None,
+            TaskbarProgressPlanner.Compute(
+                TransferLifecycleStage.Failed, 0, 0,
+                TransferLifecycleStage.Idle, 0, 0,
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
+        Assert.Equal(
+            TaskbarProgressSnapshot.None,
+            TaskbarProgressPlanner.Compute(
+                TransferLifecycleStage.Idle, 0, 0,
+                TransferLifecycleStage.Failed, 0, 0,
+                windowActive: false,
+                hasUnseenBackgroundFailure: false));
     }
 
     [Fact]
@@ -120,62 +212,159 @@ public sealed class WindowsShellIntegrationTests
     }
 
     [Fact]
-    public void JumpListPlanner_BuildsLocalizedTasksAndClassifiesCleanlyAcrossLocales()
+    public void WindowsTaskbar_FlashWInfoSizeMatches64BitAbiAndLifecycleIsSafe()
     {
-        BridgeUiBundleDto? enBundle = NativeBridge.TryResolveUiBundle("en-US", "en-US", "0.1.0-beta.1");
-        BridgeUiBundleDto? trBundle = NativeBridge.TryResolveUiBundle("tr-TR", "tr-TR", "0.1.0-beta.1");
-        BridgeUiBundleDto? arBundle = NativeBridge.TryResolveUiBundle("ar-EG", "ar-EG", "0.1.0-beta.1");
+        if (nint.Size == 8)
+        {
+            // WinUser.h FLASHWINFO on x64 and ARM64: uint(4) + pad(4) + HWND(8) + 3*uint(12) + pad(4) = 32 bytes.
+            Assert.Equal(32, WindowsTaskbar.FlashWInfoSizeBytes());
+        }
 
-        Assert.NotNull(enBundle);
-        Assert.NotNull(trBundle);
-        Assert.NotNull(arBundle);
+        using WindowsTaskbar taskbar = new();
+        // Idle None before any progress has been applied must safely no-op (even after InvalidateCache).
+        taskbar.InvalidateCache();
+        taskbar.ApplyProgress(0, TaskbarProgressSnapshot.None);
+        taskbar.ApplyProgress(1, TaskbarProgressSnapshot.None);
 
-        IReadOnlyList<JumpListTaskDescriptor> enTasks = JumpListPlanner.BuildTasks(enBundle);
-        IReadOnlyList<JumpListTaskDescriptor> trTasks = JumpListPlanner.BuildTasks(trBundle);
-        IReadOnlyList<JumpListTaskDescriptor> arTasks = JumpListPlanner.BuildTasks(arBundle);
+        if (!OperatingSystem.IsWindows())
+        {
+            taskbar.ApplyProgress(1, new TaskbarProgressSnapshot(TaskbarProgressMode.Normal, 50, 100));
+            taskbar.FlashAttention(1);
+            taskbar.ClearAttentionFlash(1);
+        }
 
-        Assert.Equal(3, enTasks.Count);
-        Assert.Equal(3, trTasks.Count);
-        Assert.Equal(3, arTasks.Count);
+        // Dispose must be idempotent and subsequent calls must no-op.
+        taskbar.Dispose();
+        taskbar.Dispose();
+        taskbar.ApplyProgress(1, new TaskbarProgressSnapshot(TaskbarProgressMode.Error, 1, 1));
+        taskbar.FlashAttention(1);
+        taskbar.ClearAttentionFlash(1);
+    }
 
-        Assert.Equal(JumpListPlanner.SendScreenArg, enTasks[0].Arguments);
-        Assert.Equal(JumpListPlanner.ClipboardScreenArg, enTasks[1].Arguments);
-        Assert.Equal(JumpListPlanner.ReceiveScreenArg, enTasks[2].Arguments);
+    [Fact]
+    public void JumpListPlanner_BuildsLocalizedTasksAcrossAll35LocalesAndPreservesPersianZwnj()
+    {
+        Assert.Equal(35, Canonical35Locales.Length);
 
+        IReadOnlyList<JumpListTaskDescriptor>? enTasks = null;
+        IReadOnlyList<JumpListTaskDescriptor>? trTasks = null;
+        IReadOnlyList<JumpListTaskDescriptor>? arTasks = null;
+
+        foreach (string locale in Canonical35Locales)
+        {
+            BridgeUiBundleDto? bundle = NativeBridge.TryResolveUiBundle(locale, locale, "0.1.0-beta.1");
+            Assert.NotNull(bundle);
+
+            IReadOnlyList<JumpListTaskDescriptor> tasks = JumpListPlanner.BuildTasks(bundle);
+            Assert.Equal(3, tasks.Count);
+            Assert.Equal(JumpListPlanner.SendScreenArg, tasks[0].Arguments);
+            Assert.Equal(JumpListPlanner.ClipboardScreenArg, tasks[1].Arguments);
+            Assert.Equal(JumpListPlanner.ReceiveScreenArg, tasks[2].Arguments);
+
+            foreach (JumpListTaskDescriptor task in tasks)
+            {
+                Assert.False(string.IsNullOrWhiteSpace(task.DisplayName), $"Empty DisplayName for {locale}");
+                Assert.False(string.IsNullOrWhiteSpace(task.Description), $"Empty Description for {locale}");
+                Assert.DoesNotContain('\uFFFD', task.DisplayName);
+                Assert.DoesNotContain('\uFFFD', task.Description);
+
+                LaunchAction action = WindowActivationCoordinator.ClassifyLaunchArguments([task.Arguments]);
+                Assert.Equal(LaunchActionKind.OpenScreen, action.Kind);
+                Assert.False(string.IsNullOrWhiteSpace(action.Target));
+            }
+
+            if (locale == "en")
+            {
+                enTasks = tasks;
+            }
+            else if (locale == "tr")
+            {
+                trTasks = tasks;
+            }
+            else if (locale == "ar")
+            {
+                arTasks = tasks;
+            }
+            else if (locale == "fa")
+            {
+                // BUG-04: Persian (fa) requires U+200C (ZWNJ) in 4 JumpList strings (6 occurrences).
+                Assert.Contains("فایل\u200cها", tasks[0].Description);
+                Assert.Contains("هم\u200cرسانی", tasks[0].Description);
+                Assert.Contains("کلیپ\u200cبورد", tasks[1].DisplayName);
+                Assert.Contains("می\u200cخواهید", tasks[1].Description);
+                Assert.Contains("جای\u200cگذاری", tasks[1].Description);
+                Assert.Contains("فایل\u200cها", tasks[2].Description);
+            }
+        }
+
+        Assert.NotNull(enTasks);
+        Assert.NotNull(trTasks);
+        Assert.NotNull(arTasks);
         Assert.NotEqual(enTasks[0].DisplayName, trTasks[0].DisplayName);
         Assert.NotEqual(enTasks[0].DisplayName, arTasks[0].DisplayName);
 
-        foreach (JumpListTaskDescriptor task in enTasks.Concat(trTasks).Concat(arTasks))
-        {
-            Assert.False(string.IsNullOrWhiteSpace(task.DisplayName));
-            Assert.False(string.IsNullOrWhiteSpace(task.Description));
-            LaunchAction action = WindowActivationCoordinator.ClassifyLaunchArguments([task.Arguments]);
-            Assert.Equal(LaunchActionKind.OpenScreen, action.Kind);
-            Assert.False(string.IsNullOrWhiteSpace(action.Target));
-        }
+        // Null bundle falls back cleanly to canonical English app_en.arb labels.
+        IReadOnlyList<JumpListTaskDescriptor> fallbackTasks = JumpListPlanner.BuildTasks(null);
+        Assert.Equal(3, fallbackTasks.Count);
+        Assert.Equal("Send files", fallbackTasks[0].DisplayName);
+        Assert.Equal("Send clipboard", fallbackTasks[1].DisplayName);
+        Assert.Equal("Receive files", fallbackTasks[2].DisplayName);
     }
 
     [Fact]
-    public void JumpListPlanner_SanitizeLabel_StripsControlAndBidiCharacters()
+    public void JumpListPlanner_SanitizeLabel_StripsControlFormatSurrogatesAndNormalizesWhitespace()
     {
-        string sanitized = JumpListPlanner.SanitizeLabel("Send\u202E\u0007\u200B\r\n now\uFEFF", "Fallback");
-        Assert.Equal("Send now", sanitized);
+        // Control + Bidi + BOM stripped; CRLF collapsed into a single space (never glued).
+        Assert.Equal("Send now", JumpListPlanner.SanitizeLabel("Send\u202E\u0007\u200B\r\nnow\uFEFF", "Fallback"));
+        Assert.Equal("Send now", JumpListPlanner.SanitizeLabel("Send\r\nnow", "Fallback"));
+        Assert.Equal("Send now", JumpListPlanner.SanitizeLabel("  Send\t\tnow  ", "Fallback"));
 
-        string fallback = JumpListPlanner.SanitizeLabel("\u202E\u0000\u200B", "SafeLabel");
-        Assert.Equal("SafeLabel", fallback);
+        // ZWNJ (U+200C) and ZWJ (U+200D) preserved for Persian/Arabic/Indic shaping.
+        Assert.Equal("کلیپ\u200cبورد", JumpListPlanner.SanitizeLabel("کلیپ\u200cبورد", "Fallback"));
+        Assert.Equal("a\u200db", JumpListPlanner.SanitizeLabel("a\u200db", "Fallback"));
+
+        // Unicode Cf format characters (including astral plane Cf), noncharacters, and Tags plane stripped.
+        string hostileCf =
+            "A\u0600\u06DD\u070F\u0890\u08E2\U000110BD\U00013430\U0001BCA0\U0001D173\uFDD0\uFFFF\U000E0041B";
+        Assert.Equal("AB", JumpListPlanner.SanitizeLabel(hostileCf, "Fallback"));
+
+        // Unpaired UTF-16 surrogates are dropped silently (never converted to U+FFFD).
+        string loneHigh = JumpListPlanner.SanitizeLabel("Send\uD800Now", "Fallback");
+        Assert.Equal("SendNow", loneHigh);
+        Assert.DoesNotContain('\uFFFD', loneHigh);
+
+        string loneLow = JumpListPlanner.SanitizeLabel("Send\uDC00Now", "Fallback");
+        Assert.Equal("SendNow", loneLow);
+        Assert.DoesNotContain('\uFFFD', loneLow);
+
+        // Fallback chain: control-only raw uses sanitized fallback; empty fallback uses "TotalDrop".
+        Assert.Equal("SafeLabel", JumpListPlanner.SanitizeLabel("\u202E\u0000\u200B", "SafeLabel"));
+        Assert.Equal("TotalDrop", JumpListPlanner.SanitizeLabel("\u202E\u0000", "\u0007\u200B"));
+        Assert.Equal("TotalDrop", JumpListPlanner.SanitizeLabel(null, null));
     }
 
     [Fact]
-    public void ShellRevealPlanner_ConfinesItemsPromotesNestedAndRejectsTraversalAndSymlinks()
+    public void ShellRevealPlanner_ConfinesItemsPromotesNestedAndRejectsSymlinksAndAncestors()
     {
         using TempDir root = new("reveal");
         string savedFolder = Path.Combine(root.Path, "downloads");
+        string siblingEvil = Path.Combine(root.Path, "downloads_evil");
         string outsideFile = Path.Combine(root.Path, "outside.txt");
         Directory.CreateDirectory(savedFolder);
+        Directory.CreateDirectory(siblingEvil);
         File.WriteAllText(outsideFile, "outside");
+
+        string evilFile = Path.Combine(siblingEvil, "trap.txt");
+        File.WriteAllText(evilFile, "trap");
 
         string directFile = Path.Combine(savedFolder, "report.pdf");
         File.WriteAllText(directFile, "pdf");
+
+        // Leading-space filename must be preserved verbatim (never trimmed onto sibling "lead.txt").
+        string leadSibling = Path.Combine(savedFolder, "lead.txt");
+        string leadingSpaceFile = Path.Combine(savedFolder, " lead.txt");
+        File.WriteAllText(leadSibling, "sibling");
+        File.WriteAllText(leadingSpaceFile, "leading");
 
         string nestedDir = Path.Combine(savedFolder, "album", "day1");
         Directory.CreateDirectory(nestedDir);
@@ -185,16 +374,7 @@ public sealed class WindowsShellIntegrationTests
         File.WriteAllText(nestedPhoto2, "2");
 
         string symlinkChild = Path.Combine(savedFolder, "link.txt");
-        bool createdSymlink = false;
-        try
-        {
-            File.CreateSymbolicLink(symlinkChild, outsideFile);
-            createdSymlink = true;
-        }
-        catch (Exception)
-        {
-            // Environments without symlink creation permission skip symlink assertion below.
-        }
+        bool createdSymlink = TryCreateSymlink(() => File.CreateSymbolicLink(symlinkChild, outsideFile));
 
         List<string> candidates =
         [
@@ -203,6 +383,7 @@ public sealed class WindowsShellIntegrationTests
             Path.Combine("album", "day1", "p2.jpg"),
             "../outside.txt",
             outsideFile,
+            evilFile,
             "missing.bin",
             "bad\0name.txt",
         ];
@@ -218,7 +399,29 @@ public sealed class WindowsShellIntegrationTests
         Assert.Contains(Path.GetFullPath(directFile), plan.ChildPaths);
         Assert.Contains(Path.GetFullPath(Path.Combine(savedFolder, "album")), plan.ChildPaths);
 
-        // Cap enforcement.
+        // Leading-space relative and absolute paths resolve to the exact leading-space file.
+        ShellRevealPlan? leadRelative = ShellRevealPlanner.ResolveReceivedItems(savedFolder, [" lead.txt"]);
+        Assert.NotNull(leadRelative);
+        Assert.Equal([Path.GetFullPath(leadingSpaceFile)], leadRelative.ChildPaths);
+
+        ShellRevealPlan? leadSingle = ShellRevealPlanner.ResolveSingleItemInParent(leadingSpaceFile);
+        Assert.NotNull(leadSingle);
+        Assert.Equal([Path.GetFullPath(leadingSpaceFile)], leadSingle.ChildPaths);
+
+        // Null / empty / maxItems <= 0 return a validated folder with empty child list.
+        ShellRevealPlan? nullItems = ShellRevealPlanner.ResolveReceivedItems(savedFolder, null);
+        Assert.NotNull(nullItems);
+        Assert.Empty(nullItems.ChildPaths);
+
+        ShellRevealPlan? emptyItems = ShellRevealPlanner.ResolveReceivedItems(savedFolder, []);
+        Assert.NotNull(emptyItems);
+        Assert.Empty(emptyItems.ChildPaths);
+
+        ShellRevealPlan? zeroCap = ShellRevealPlanner.ResolveReceivedItems(savedFolder, candidates, maxItems: 0);
+        Assert.NotNull(zeroCap);
+        Assert.Empty(zeroCap.ChildPaths);
+
+        // Positive cap enforcement.
         ShellRevealPlan? capped = ShellRevealPlanner.ResolveReceivedItems(savedFolder, candidates, maxItems: 1);
         Assert.NotNull(capped);
         Assert.Single(capped.ChildPaths);
@@ -229,27 +432,176 @@ public sealed class WindowsShellIntegrationTests
         Assert.Equal(Path.GetFullPath(savedFolder), single.FolderPath);
         Assert.Equal([Path.GetFullPath(directFile)], single.ChildPaths);
 
+        Assert.Null(ShellRevealPlanner.ResolveSingleItemInParent(Path.Combine(savedFolder, "missing.bin")));
+
+        // SEC-01 structured outcome: clean folder with 0 placed items -> FallbackFolderSafe with validated folder.
+        ShellRevealOutcome cleanFallback = WindowsShellReveal.TryRevealItemsInFolder(
+            savedFolder,
+            [],
+            out string? validatedCleanFolder);
+        Assert.Equal(ShellRevealOutcome.FallbackFolderSafe, cleanFallback);
+        Assert.Equal(Path.GetFullPath(savedFolder), validatedCleanFolder);
+
+        // Symlinked child, symlinked savedToFolder, and symlinked ancestor MUST all be rejected (SEC-01 + SEC-04).
         if (createdSymlink)
         {
             Assert.Null(ShellRevealPlanner.ResolveSingleItemInParent(symlinkChild));
+            Assert.Equal(
+                ShellRevealOutcome.Rejected,
+                WindowsShellReveal.TryRevealItemInParent(symlinkChild, out string? rejectedChildFolder));
+            Assert.Null(rejectedChildFolder);
         }
 
-        Assert.Null(ShellRevealPlanner.ResolveSingleItemInParent(Path.Combine(savedFolder, "missing.bin")));
+        string symlinkFolder = Path.Combine(root.Path, "linked_downloads");
+        if (TryCreateSymlink(() => Directory.CreateSymbolicLink(symlinkFolder, savedFolder)))
+        {
+            Assert.Null(ShellRevealPlanner.ResolveReceivedItems(symlinkFolder, ["report.pdf"]));
+            Assert.Equal(
+                ShellRevealOutcome.Rejected,
+                WindowsShellReveal.TryRevealItemsInFolder(symlinkFolder, ["report.pdf"], out string? rejectedFolder));
+            Assert.Null(rejectedFolder);
+
+            // Ancestor symlink escape (SEC-04): symlinkFolder/album/day1/p1.jpg has a real leaf
+            // under a symlinked ancestor and MUST be rejected.
+            string nestedThroughAncestor = Path.Combine(symlinkFolder, "album");
+            Assert.Null(ShellRevealPlanner.ResolveReceivedItems(nestedThroughAncestor, [Path.Combine("day1", "p1.jpg")]));
+            Assert.Null(ShellRevealPlanner.ResolveSingleItemInParent(Path.Combine(nestedThroughAncestor, "day1", "p1.jpg")));
+            Assert.Equal(
+                ShellRevealOutcome.Rejected,
+                WindowsShellReveal.TryRevealItemsInFolder(nestedThroughAncestor, [], out string? rejectedAncestorFolder));
+            Assert.Null(rejectedAncestorFolder);
+        }
+
+        // BUG-03: Benign data-storage reparse tags vs disallowed name-surrogate / unknown tags.
+        Assert.True(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagCloud));
+        Assert.True(ReparsePointInspector.IsBenignReparseTag(0x9000101A));
+        Assert.True(ReparsePointInspector.IsBenignReparseTag(0x9000F01A));
+        Assert.True(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagWof));
+        Assert.True(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagDedup));
+        Assert.False(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagSymlink));
+        Assert.False(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagMountPoint));
+        Assert.False(ReparsePointInspector.IsBenignReparseTag(ReparsePointInspector.IoReparseTagAppExecLink));
+        Assert.False(ReparsePointInspector.IsBenignReparseTag(0x20000001));
+        Assert.False(ReparsePointInspector.IsBenignReparseTag(0x80000099));
+
+        // BUG-03: NearestShellAddressableFolder walks up beyond MAX_PATH (260).
+        Assert.Equal(savedFolder, ShellRevealPlanner.NearestShellAddressableFolder(savedFolder));
+        char sep = OperatingSystem.IsWindows() ? '\\' : '/';
+        string longPrefix = OperatingSystem.IsWindows() ? @"C:\a" : "/tmp";
+        string longPath = longPrefix + string.Concat(Enumerable.Repeat(sep + new string('x', 40), 8));
+        Assert.True(longPath.Length >= ShellRevealPlanner.ShellMaxPath);
+        string? nearest = ShellRevealPlanner.NearestShellAddressableFolder(longPath);
+        Assert.NotNull(nearest);
+        Assert.True(nearest.Length < ShellRevealPlanner.ShellMaxPath);
+        Assert.StartsWith(longPrefix, nearest);
     }
 
     [Fact]
-    public void WindowBoundsPlanner_ValidatesClampsAndHandlesDpiAndDisconnectedMonitors()
+    public void ShellRevealPlanner_RejectsHostileDeviceVerbatimRelativeAdsDosAndRootPaths()
+    {
+        using TempDir root = new("reveal-hostile");
+        string savedFolder = Path.Combine(root.Path, "safe");
+        Directory.CreateDirectory(savedFolder);
+        string okFile = Path.Combine(savedFolder, "ok.txt");
+        File.WriteAllText(okFile, "ok");
+
+        string[] hostileAbsolutePaths =
+        [
+            "",
+            "   ",
+            @"\\.\C:\Windows\notepad.exe",
+            "//./C:/Windows/notepad.exe",
+            @"\??\C:\Windows\notepad.exe",
+            @"\\?\GLOBALROOT\Device\HarddiskVolume1\a.txt",
+            @"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\a.txt",
+            @"\\?\PIPE\totaldrop",
+            @"\\?\UNC\",
+            @"\\?\UNC\server\share\a.txt",
+            @"\\?\unc\server\share\a.txt",
+            @"\\server\share\a.txt",
+            "//server/share/a.txt",
+            "relative.txt",
+            "./relative.txt",
+            "../outside.txt",
+            "C:rel.txt",
+            @"C:\",
+            @"\\?\C:\",
+            "/",
+            Path.Combine(savedFolder, "sub", "..", "ok.txt"),
+            Path.Combine(savedFolder, "ok.txt:ads"),
+            Path.Combine(savedFolder, "ok\x01.txt"),
+            Path.Combine(savedFolder, "ok\x7F.txt"),
+            Path.Combine(savedFolder, "ok\u0085.txt"),
+            Path.Combine(savedFolder, "CON.txt"),
+            Path.Combine(savedFolder, "NUL"),
+            Path.Combine(savedFolder, "COM\u00B9"),
+            Path.Combine(savedFolder, "LPT\u00B3.log"),
+            Path.Combine(savedFolder, "trailing "),
+            Path.Combine(savedFolder, "trailing."),
+        ];
+
+        foreach (string hostile in hostileAbsolutePaths)
+        {
+            Assert.False(
+                ShellRevealPlanner.CanRevealItemPath(hostile),
+                $"Expected CanRevealItemPath to reject '{hostile}'");
+            Assert.Null(ShellRevealPlanner.ResolveSingleItemInParent(hostile));
+            Assert.Null(ShellRevealPlanner.ResolveReceivedItems(hostile, ["ok.txt"]));
+        }
+
+        // Relative placedItems must also reject ADS `:`, DOS device names, controls, and `\\?\GLOBALROOT`.
+        string[] hostileRelativePlaced =
+        [
+            "file.txt:stream",
+            "foo:bar",
+            "CON.txt",
+            "NUL",
+            "AUX",
+            "PRN.doc",
+            "COM1",
+            "COM\u00B9",
+            "LPT\u00B3.txt",
+            "bad\nname.txt",
+            "bad\u0085name.txt",
+            @"\\?\GLOBALROOT\subfile.txt",
+            @"\\?\UNC\server\share\file.txt",
+            @"\\.\pipe\test",
+            "C:rel.txt",
+            "trailing ",
+            "trailing.",
+        ];
+        ShellRevealPlan? plan = ShellRevealPlanner.ResolveReceivedItems(savedFolder, hostileRelativePlaced);
+        Assert.NotNull(plan);
+        Assert.Empty(plan.ChildPaths);
+    }
+
+    [Fact]
+    public void WindowBoundsPlanner_ValidatesClampsAndHandlesDpiOverflowPortraitUltrawideAndSnap()
     {
         Assert.True(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(100, 120, 800, 700)));
         Assert.True(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(-1200, 50, 800, 700)));
+        Assert.True(WindowBoundsPlanner.IsValidSavedBounds(
+            new WindowBounds(
+                WindowBoundsPlanner.MinValidCoordinate,
+                WindowBoundsPlanner.MaxValidCoordinate,
+                WindowBoundsPlanner.MinSavedDimension,
+                WindowBoundsPlanner.MaxPhysicalHeight)));
 
-        // Reject Win32 minimized sentinel (-32000) and implausible sizes.
+        // Reject Win32 minimized sentinel (-32000) and out-of-range sizes/coordinates.
         Assert.False(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(-32000, -32000, 800, 700)));
         Assert.False(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(0, 0, 100, 100)));
-        Assert.False(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(0, 0, 8000, 5000)));
+        Assert.False(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(0, 0, 20000, 20000)));
+        Assert.False(WindowBoundsPlanner.IsValidSavedBounds(new WindowBounds(40000, 0, 800, 700)));
 
         Assert.Equal((1080, 960), WindowBoundsPlanner.ComputeDefaultSize(1.5));
         Assert.Equal((720, 640), WindowBoundsPlanner.ComputeDefaultSize(double.NaN));
+        Assert.Equal((3600, 3200), WindowBoundsPlanner.ComputeDefaultSize(5.0));
+
+        // Minimum window size scales with DPI and clamps to compact display work area.
+        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(1.0));
+        Assert.Equal((720, 660), WindowBoundsPlanner.ComputeMinimumSize(1.5));
+        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(double.NaN));
+        Assert.Equal((400, 360), WindowBoundsPlanner.ComputeMinimumSize(1.5, new WindowRect(0, 0, 400, 360)));
 
         // Disconnected monitor off to the far right gets clamped strictly inside primary 1920x1040 work area.
         WindowRect primaryWorkArea = new(0, 0, 1920, 1040);
@@ -269,15 +621,73 @@ public sealed class WindowsShellIntegrationTests
         Assert.Equal(0, shrunk.X);
         Assert.Equal(0, shrunk.Y);
 
-        // Minimum window size scales with DPI and clamps to compact display work area.
-        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(1.0));
-        Assert.Equal((720, 660), WindowBoundsPlanner.ComputeMinimumSize(1.5));
-        Assert.Equal((480, 440), WindowBoundsPlanner.ComputeMinimumSize(double.NaN));
-        Assert.Equal((400, 360), WindowBoundsPlanner.ComputeMinimumSize(1.5, new WindowRect(0, 0, 400, 360)));
+        // Default centering when saved is null (including negative left monitor).
+        WindowRect leftMonitor = new(-1920, 0, 1920, 1040);
+        WindowBounds centeredLeft = WindowBoundsPlanner.ClampToWorkArea(null, leftMonitor, dpiScale: 1.0);
+        Assert.Equal(-1320, centeredLeft.X);
+        Assert.Equal(200, centeredLeft.Y);
+        Assert.Equal(720, centeredLeft.Width);
+        Assert.Equal(640, centeredLeft.Height);
+        Assert.True(WindowBoundsPlanner.IsValidSavedBounds(centeredLeft));
+
+        WindowBounds savedOnLeft = new(-1800, 60, 820, 700);
+        Assert.Equal(savedOnLeft, WindowBoundsPlanner.ClampToWorkArea(savedOnLeft, leftMonitor, dpiScale: 1.0));
+
+        // BUG-10: Snap-Assist 7 px invisible DWM border overhang stays flush without nudging.
+        WindowBounds leftSnapped = new(-7, 0, 974, 1047);
+        WindowBounds rightSnapped = new(953, 0, 974, 1047);
+        Assert.Equal(leftSnapped, WindowBoundsPlanner.ClampToWorkArea(leftSnapped, primaryWorkArea, dpiScale: 1.0));
+        Assert.Equal(rightSnapped, WindowBoundsPlanner.ClampToWorkArea(rightSnapped, primaryWorkArea, dpiScale: 1.0));
+
+        // BUG-10: Portrait-4K (2160x3840) and 5K2K ultrawide (5120x1440) placements survive intact.
+        WindowRect portrait4K = new(0, 0, 2160, 3840);
+        WindowBounds tallSaved = new(100, 200, 1080, 2400);
+        Assert.True(WindowBoundsPlanner.IsValidSavedBounds(tallSaved));
+        Assert.Equal(tallSaved, WindowBoundsPlanner.ClampToWorkArea(tallSaved, portrait4K, dpiScale: 1.5));
+
+        WindowRect ultrawide5K2K = new(0, 0, 5120, 1440);
+        WindowBounds wideSaved = new(200, 100, 4400, 1200);
+        Assert.True(WindowBoundsPlanner.IsValidSavedBounds(wideSaved));
+        Assert.Equal(wideSaved, WindowBoundsPlanner.ClampToWorkArea(wideSaved, ultrawide5K2K, dpiScale: 1.0));
+
+        // BUG-10: High-DPI (4.92x and 5.0x) on 5K and 8K displays always yield valid bounds.
+        foreach (WindowRect hiRes in new[] { new WindowRect(0, 0, 5120, 2880), new WindowRect(0, 0, 7680, 4320) })
+        {
+            foreach (double scale in new[] { 4.92, 5.0 })
+            {
+                WindowBounds defBounds = WindowBoundsPlanner.ClampToWorkArea(null, hiRes, scale);
+                Assert.True(WindowBoundsPlanner.IsValidSavedBounds(defBounds));
+                WindowBounds savedBounds = WindowBoundsPlanner.ClampToWorkArea(
+                    new WindowBounds(100, 100, 3000, 2200),
+                    hiRes,
+                    scale);
+                Assert.True(WindowBoundsPlanner.IsValidSavedBounds(savedBounds));
+            }
+        }
+
+        // BUG-10: Extreme Int32 work areas and zero/negative workArea dimensions never throw or wrap.
+        WindowRect[] extremeAreas =
+        [
+            new(int.MaxValue, 0, 1920, 1080),
+            new(int.MaxValue, int.MaxValue, 0, 0),
+            new(2_000_000_000, 2_000_000_000, 2_000_000_000, 1040),
+            new(int.MinValue, int.MinValue, -100, -100),
+            new(0, 0, 0, 0),
+        ];
+        foreach (WindowRect extreme in extremeAreas)
+        {
+            WindowBounds fromNull = WindowBoundsPlanner.ClampToWorkArea(null, extreme, dpiScale: 1.0);
+            Assert.True(WindowBoundsPlanner.IsValidSavedBounds(fromNull));
+            WindowBounds fromSaved = WindowBoundsPlanner.ClampToWorkArea(
+                new WindowBounds(100, 100, 800, 700),
+                extreme,
+                dpiScale: 1.0);
+            Assert.True(WindowBoundsPlanner.IsValidSavedBounds(fromSaved));
+        }
     }
 
     [Fact]
-    public void SettingsStore_PersistsWindowBoundsAtomicallyAndRemainsBackwardsCompatible()
+    public void SettingsStore_PersistsWindowBoundsAtomicallyAndSurvivesMalformedGeometryAndIoErrors()
     {
         using TempDir tmp = new("bounds");
 
@@ -294,11 +704,14 @@ public sealed class WindowsShellIntegrationTests
         Assert.False(store.TrySaveWindowBounds(new WindowBounds(-32000, -32000, 800, 640)));
         Assert.Null(store.CurrentWindowBounds);
 
-        // Save valid bounds, then toggle privacy mode and verify bounds survive untouched.
+        // Save valid bounds, then mutate privacy, 3-word code, and server URL — bounds survive every save.
         WindowBounds saved = new(180, 96, 860, 740);
         Assert.True(store.TrySaveWindowBounds(saved));
         Assert.Equal(saved, store.CurrentWindowBounds);
         Assert.True(store.TrySetPrivacyMode(true));
+        Assert.True(store.TrySetStrongerThreeWordCode(true));
+        Assert.True(store.TrySaveServerUrl("ws://127.0.0.1:4499", out _));
+        Assert.True(store.TryResetServerUrl());
 
         string rawJson = File.ReadAllText(settingsPath);
         using (JsonDocument doc = JsonDocument.Parse(rawJson))
@@ -308,10 +721,166 @@ public sealed class WindowsShellIntegrationTests
             Assert.Equal(860, doc.RootElement.GetProperty("window_width").GetInt32());
             Assert.Equal(740, doc.RootElement.GetProperty("window_height").GetInt32());
             Assert.True(doc.RootElement.GetProperty("privacy_relay_only").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("stronger_three_word_code").GetBoolean());
         }
 
         SettingsStore reloaded = new(tmp.Path);
         Assert.Equal(saved, reloaded.CurrentWindowBounds);
         Assert.True(reloaded.Current.PrivacyRelayOnly);
+        Assert.True(reloaded.Current.StrongerThreeWordCode);
+
+        // SEC-05: Transient Load() I/O failure must preserve previously loaded CurrentWindowBounds.
+        if (OperatingSystem.IsWindows())
+        {
+            using FileStream exclusive = new(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            _ = reloaded.Load();
+            Assert.Equal(saved, reloaded.CurrentWindowBounds);
+        }
+        else if (!string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+        {
+            UnixFileMode originalMode = File.GetUnixFileMode(settingsPath);
+            try
+            {
+                File.SetUnixFileMode(settingsPath, UnixFileMode.None);
+                _ = reloaded.Load();
+                Assert.Equal(saved, reloaded.CurrentWindowBounds);
+            }
+            finally
+            {
+                File.SetUnixFileMode(settingsPath, originalMode);
+            }
+        }
+
+        // SEC-05: Malformed window_* JSON types and Int32 overflows MUST NOT reset PrivacyRelayOnly to false.
+        string[] malformedGeometryPayloads =
+        [
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":12.5,"window_y":100,"window_width":800,"window_height":700}""",
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":100,"window_y":"bad","window_width":800,"window_height":700}""",
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":100,"window_y":100,"window_width":99999999999,"window_height":700}""",
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":100,"window_y":100,"window_width":800,"window_height":true}""",
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":{},"window_y":100,"window_width":800,"window_height":700}""",
+            """{"privacy_relay_only":true,"stronger_three_word_code":true,"window_x":100,"window_y":100}""",
+        ];
+
+        foreach (string payload in malformedGeometryPayloads)
+        {
+            Assert.True(
+                SettingsStore.TryParseSettingsDocument(Encoding.UTF8.GetBytes(payload), out AppSettingsFileDto? parsedDto));
+            Assert.NotNull(parsedDto);
+            Assert.True(parsedDto.PrivacyRelayOnly);
+            Assert.True(parsedDto.StrongerThreeWordCode);
+
+            using TempDir caseDir = new("malformed-bounds");
+            File.WriteAllText(Path.Combine(caseDir.Path, "settings.json"), payload);
+            SettingsStore caseStore = new(caseDir.Path);
+            Assert.True(caseStore.Current.PrivacyRelayOnly);
+            Assert.True(caseStore.Current.StrongerThreeWordCode);
+            Assert.Null(caseStore.CurrentWindowBounds);
+        }
+
+        // Symlinked settings.json must be rejected by TrySaveWindowBounds.
+        using TempDir symDir = new("bounds-symlink");
+        string outsideTarget = Path.Combine(symDir.Path, "outside.json");
+        File.WriteAllText(outsideTarget, "{}");
+        if (TryCreateSymlink(() => File.CreateSymbolicLink(Path.Combine(symDir.Path, "settings.json"), outsideTarget)))
+        {
+            SettingsStore symStore = new(symDir.Path);
+            Assert.False(symStore.TrySaveWindowBounds(saved));
+            Assert.Equal("{}", File.ReadAllText(outsideTarget));
+        }
+    }
+
+    [Fact]
+    public void WindowActivationCoordinator_SplitsWin32ArgsAndResolvesRelativeCliPathsSafely()
+    {
+        // Bare alias and WindowsApps executable paths are stripped as argv[0].
+        Assert.Equal(
+            ["--screen=send"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs("totaldrop.exe --screen=send"));
+        Assert.Equal(
+            ["--screen=receive"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs("totaldrop --screen=receive"));
+        Assert.Equal(
+            ["--screen=clipboard"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(
+                @"""C:\Users\alice\AppData\Local\Microsoft\WindowsApps\totaldrop.exe"" --screen=clipboard"));
+        Assert.Equal(
+            [@"C:\Users\alice\report final.pdf"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(
+                @"""C:\Program Files\WindowsApps\TotalDrop_0.1.1.0_x64__abc\totaldrop-winui.exe"" ""C:\Users\alice\report final.pdf"""));
+        Assert.Equal(
+            [@"C:\Users\alice\doc.txt"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(
+                @"""C:\Custom\bin\totaldrop-winui.exe"" ""C:\Users\alice\doc.txt""",
+                currentExecutablePath: @"C:\Custom\bin\totaldrop-winui.exe"));
+
+        // BUG-08: Real user files literally named totaldrop.exe or totaldrop are NOT stripped!
+        Assert.Equal(
+            [@"C:\Users\alice\Downloads\totaldrop.exe"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(@"""C:\Users\alice\Downloads\totaldrop.exe"""));
+        Assert.Equal(
+            [@".\totaldrop.exe"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(@".\totaldrop.exe"));
+        Assert.Equal(
+            [@"C:\Users\alice\Desktop\totaldrop"],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(@"C:\Users\alice\Desktop\totaldrop"));
+
+        // Quoting, escaped backslashes, embedded "" inside quotes, and `--` option terminator.
+        Assert.Equal(
+            ["--", @"C:\Dir With Spaces\", @"say ""hi"""],
+            WindowActivationCoordinator.SplitWin32CommandLineArgs(@"totaldrop.exe -- ""C:\Dir With Spaces\\"" ""say """"hi"""""""));
+
+        // Malformed command lines (unclosed quotes or embedded NUL) return empty (Rust parity).
+        Assert.Empty(WindowActivationCoordinator.SplitWin32CommandLineArgs(@"--screen=send ""unclosed"));
+        Assert.Empty(WindowActivationCoordinator.SplitWin32CommandLineArgs("totaldrop.exe C:\\a\0b.txt"));
+        Assert.Empty(WindowActivationCoordinator.SplitWin32CommandLineArgs("   "));
+
+        // Relative CLI path resolution resolves positional relative paths against CWD while
+        // preserving switches, URIs, device/verbatim/UNC namespaces, and drive/rooted paths.
+        using TempDir cwd = new("cli-cwd");
+        string[] rawArgs =
+        [
+            "--explorer-send",
+            "--screen=send",
+            "report.pdf",
+            Path.Combine(".", "sub", "doc.txt"),
+            "totaldrop://r/7-guitar-sunset",
+            "\u200Btotaldrop://r/7-guitar-sunset",
+            "https://example.test/r/7-guitar-sunset",
+            @"\\.\C:\Windows\notepad.exe",
+            @"\\?\C:\Users\alice\a.txt",
+            @"\\?\GLOBALROOT\Device\HarddiskVolume1\a.txt",
+            @"\??\C:\Windows\notepad.exe",
+            @"\\server\share\a.txt",
+            "C:rel.txt",
+            @"C:\Already\Abs.txt",
+            "--",
+            "--literal-file.txt",
+        ];
+
+        string[] resolved = WindowActivationCoordinator.ResolveRelativeCliPaths(rawArgs, cwd.Path);
+        Assert.Equal("--explorer-send", resolved[0]);
+        Assert.Equal("--screen=send", resolved[1]);
+        Assert.Equal(Path.GetFullPath(Path.Combine(cwd.Path, "report.pdf")), resolved[2]);
+        Assert.Equal(Path.GetFullPath(Path.Combine(cwd.Path, "sub", "doc.txt")), resolved[3]);
+        Assert.Equal("totaldrop://r/7-guitar-sunset", resolved[4]);
+        Assert.Equal("\u200Btotaldrop://r/7-guitar-sunset", resolved[5]);
+        Assert.Equal("https://example.test/r/7-guitar-sunset", resolved[6]);
+        Assert.Equal(@"\\.\C:\Windows\notepad.exe", resolved[7]);
+        Assert.Equal(@"\\?\C:\Users\alice\a.txt", resolved[8]);
+        Assert.Equal(@"\\?\GLOBALROOT\Device\HarddiskVolume1\a.txt", resolved[9]);
+        Assert.Equal(@"\??\C:\Windows\notepad.exe", resolved[10]);
+        Assert.Equal(@"\\server\share\a.txt", resolved[11]);
+        Assert.Equal("C:rel.txt", resolved[12]);
+        Assert.Equal(@"C:\Already\Abs.txt", resolved[13]);
+        Assert.Equal("--", resolved[14]);
+        // After `--`, switch-like names are treated as positional filenames and resolved.
+        Assert.Equal(Path.GetFullPath(Path.Combine(cwd.Path, "--literal-file.txt")), resolved[15]);
+
+        // Special Windows App SDK / IPC sentinel arguments are never mutated.
+        string[] notifArgs = ["----AppNotificationActivated:payload"];
+        Assert.Equal(notifArgs, WindowActivationCoordinator.ResolveRelativeCliPaths(notifArgs, cwd.Path));
+        string[] ipcArgs = ["--ipc-await"];
+        Assert.Equal(ipcArgs, WindowActivationCoordinator.ResolveRelativeCliPaths(ipcArgs, cwd.Path));
     }
 }

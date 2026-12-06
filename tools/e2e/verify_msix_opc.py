@@ -47,6 +47,7 @@ REQUIRED_PRI_RESOURCE_KEYS: tuple[str, ...] = (
     "sendTitle",
     "receiveTitle",
     "desktopSendWith",
+    "desktopComment",
     "keepAwakeReason",
 )
 
@@ -1842,7 +1843,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
         store_ver = "1.0.1.0"
 
         def t1_f22_03() -> str:
-            # Self-test repo's bundle verifier CLI first (50/50 total, 29/29 baseline)
+            # Self-test repo's bundle verifier CLI first (60/60 total, 29/29 baseline)
             p_st = subprocess.run(
                 [sys.executable, "-B", "-W", "error", str(repo_root / "tools" / "verify-msix-artifact.py"), "--self-test-bundle"],
                 cwd=str(repo_root),
@@ -1850,7 +1851,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                 text=True,
                 check=False,
             )
-            if p_st.returncode != 0 or "50/50" not in p_st.stdout or "29/29" not in p_st.stdout:
+            if p_st.returncode != 0 or "60/60" not in p_st.stdout or "29/29" not in p_st.stdout:
                 raise AssertionError(
                     f"tools/verify-msix-artifact.py --self-test-bundle failed: {p_st.stdout}\n{p_st.stderr}"
                 )
@@ -1901,7 +1902,7 @@ def run_cross_platform_tests(repo_root: Path, milestone: str = "M4") -> dict[str
                 )
                 if not ok:
                     raise AssertionError(f"tools/verify-msix-artifact.py rejected valid .msixupload: {msg}")
-            return "dual-arch .msixbundle + .msixupload (2 distinct .appxsym, 3 PDBs, SHA-256 parity) & 50/50 (29/29 baseline) self-test PASS"
+            return "dual-arch .msixbundle + .msixupload (2 distinct .appxsym, 3 PDBs, SHA-256 parity) & 60/60 (29/29 baseline) self-test PASS"
 
         def t1_f22_05() -> str:
             arm64_artifact_name, arm64_ver = resolve_recipe_artifact_name(repo_root, "arm64")

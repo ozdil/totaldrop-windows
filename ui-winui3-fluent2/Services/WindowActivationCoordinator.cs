@@ -220,6 +220,262 @@ public static class WindowActivationCoordinator
         return new LaunchAction(LaunchActionKind.None);
     }
 
+    /// <summary>
+    /// Deterministic <c>CommandLineToArgvW</c>-compatible splitter matching Rust
+    /// <c>totaldrop_windows_bridge::activation::split_win32_command_line</c>.
+    /// Rejects embedded NULs and unclosed quotes by returning an empty array.
+    /// Strips a leading <c>argv[0]</c> only when it matches the running
+    /// executable path, a <c>WindowsApps</c> alias/package path for TotalDrop,
+    /// or a bare alias name (never a user file such as
+    /// <c>C:\Downloads\totaldrop.exe</c> or <c>.\totaldrop.exe</c>).
+    /// </summary>
+    public static string[] SplitWin32CommandLineArgs(
+        string? commandLine,
+        string? currentExecutablePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine) || commandLine.Contains('\0'))
+        {
+            return [];
+        }
+
+        List<string> tokens = [];
+        int idx = 0;
+        int len = commandLine.Length;
+
+        while (idx < len)
+        {
+            while (idx < len && (commandLine[idx] == ' ' || commandLine[idx] == '\t'))
+            {
+                idx++;
+            }
+
+            if (idx >= len)
+            {
+                break;
+            }
+
+            StringBuilder current = new();
+            bool inQuotes = false;
+            int backslashes = 0;
+
+            while (idx < len)
+            {
+                char ch = commandLine[idx++];
+                if (ch == '\\')
+                {
+                    backslashes++;
+                    continue;
+                }
+
+                if (ch == '"')
+                {
+                    current.Append('\\', backslashes / 2);
+                    if ((backslashes & 1) == 0)
+                    {
+                        if (inQuotes && idx < len && commandLine[idx] == '"')
+                        {
+                            idx++;
+                            current.Append('"');
+                        }
+                        else
+                        {
+                            inQuotes = !inQuotes;
+                        }
+                    }
+                    else
+                    {
+                        current.Append('"');
+                    }
+
+                    backslashes = 0;
+                    continue;
+                }
+
+                if (backslashes > 0)
+                {
+                    current.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+
+                if (!inQuotes && (ch == ' ' || ch == '\t'))
+                {
+                    break;
+                }
+
+                current.Append(ch);
+            }
+
+            if (backslashes > 0)
+            {
+                current.Append('\\', backslashes);
+            }
+
+            if (inQuotes)
+            {
+                // Unclosed quote: reject the whole malformed command line (Rust parity).
+                return [];
+            }
+
+            tokens.Add(current.ToString());
+        }
+
+        if (tokens.Count > 0 && ShouldStripArgv0(tokens[0], currentExecutablePath))
+        {
+            tokens.RemoveAt(0);
+        }
+
+        return [.. tokens];
+    }
+
+    /// <summary>
+    /// Resolves relative positional CLI path arguments (e.g.
+    /// <c>totaldrop .\report.pdf</c>) against <paramref name="currentDirectory"/>
+    /// while leaving switches (before <c>--</c>), activation URIs, verbatim /
+    /// device / UNC namespaces (<c>\\?\</c>, <c>\\.\</c>, <c>\??\</c>,
+    /// <c>\\</c>), drive-qualified paths (<c>C:\…</c> or <c>C:…</c>), and
+    /// already-rooted paths untouched so Rust <c>WindowsSelectionPath::parse</c>
+    /// remains the authoritative validator.
+    /// </summary>
+    public static string[] ResolveRelativeCliPaths(string[] args, string? currentDirectory)
+    {
+        if (args.Length == 0 || string.IsNullOrWhiteSpace(currentDirectory))
+        {
+            return args;
+        }
+
+        if (!Path.IsPathFullyQualified(currentDirectory))
+        {
+            return args;
+        }
+
+        foreach (string arg in args)
+        {
+            if (arg.StartsWith("----AppNotificationActivated:", StringComparison.OrdinalIgnoreCase))
+            {
+                return args;
+            }
+        }
+
+        if (args.Length == 1 && string.Equals(args[0], "--ipc-await", StringComparison.Ordinal))
+        {
+            return args;
+        }
+
+        string[] resolved = new string[args.Length];
+        bool optionsActive = true;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (optionsActive)
+            {
+                if (string.Equals(arg, "--", StringComparison.Ordinal))
+                {
+                    optionsActive = false;
+                    resolved[i] = arg;
+                    continue;
+                }
+
+                if (string.Equals(arg, "--explorer-send", StringComparison.Ordinal)
+                    || arg.StartsWith("--screen=", StringComparison.Ordinal)
+                    || (arg.StartsWith('-') && arg.Length > 1))
+                {
+                    resolved[i] = arg;
+                    continue;
+                }
+            }
+
+            resolved[i] = TryResolveSingleRelativeCliPath(arg, currentDirectory);
+        }
+
+        return resolved;
+    }
+
+    private static string TryResolveSingleRelativeCliPath(string arg, string currentDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(arg)
+            || ContainsControlChar(arg)
+            || LooksLikeActivationUri(arg)
+            || arg.StartsWith(@"\\", StringComparison.Ordinal)
+            || arg.StartsWith("//", StringComparison.Ordinal)
+            || arg.StartsWith(@"\??\", StringComparison.Ordinal)
+            || (arg.Length >= 2 && char.IsAsciiLetter(arg[0]) && arg[1] == ':')
+            || Path.IsPathRooted(arg))
+        {
+            return arg;
+        }
+
+        try
+        {
+            return Path.GetFullPath(Path.Combine(currentDirectory, arg));
+        }
+        catch (Exception)
+        {
+            return arg;
+        }
+    }
+
+    private static bool ShouldStripArgv0(string firstToken, string? currentExecutablePath)
+    {
+        if (string.IsNullOrWhiteSpace(firstToken))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentExecutablePath)
+            && string.Equals(
+                NormalizePathForComparison(firstToken),
+                NormalizePathForComparison(currentExecutablePath),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        ReadOnlySpan<char> fileName = GetWin32FileName(firstToken);
+        bool isTotalDropExeName = fileName.Equals("totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("totaldrop-winui", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("totaldrop.exe", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("totaldrop", StringComparison.OrdinalIgnoreCase);
+        if (!isTotalDropExeName)
+        {
+            return false;
+        }
+
+        // Bare alias token (`totaldrop`, `totaldrop.exe`, `totaldrop-winui.exe`) has no
+        // directory separator. Qualified paths are only stripped when they reside under
+        // WindowsApps (MSIX package install or AppExecutionAlias directory) so a user file
+        // literally named `C:\Downloads\totaldrop.exe` or `.\totaldrop.exe` is never dropped.
+        int sepIndex = firstToken.AsSpan().IndexOfAny('\\', '/');
+        if (sepIndex < 0)
+        {
+            return true;
+        }
+
+        return firstToken.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase)
+            || firstToken.Contains("/WindowsApps/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizePathForComparison(string path) =>
+        path.Trim().Replace('/', '\\');
+
+    private static ReadOnlySpan<char> GetWin32FileName(string path)
+    {
+        int sep = path.AsSpan().LastIndexOfAny('\\', '/');
+        return sep >= 0 ? path.AsSpan(sep + 1) : path.AsSpan();
+    }
+
+    private static bool ContainsControlChar(string value)
+    {
+        foreach (char ch in value)
+        {
+            if (ch <= 0x1F || (ch >= 0x7F && ch <= 0x9F))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static bool LooksLikeActivationUri(string raw)
     {
         if (string.IsNullOrEmpty(raw))

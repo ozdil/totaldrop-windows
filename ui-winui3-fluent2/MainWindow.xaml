@@ -13,6 +13,7 @@
 
     <Grid
         x:Name="RootShellGrid"
+        Background="Transparent"
         AllowDrop="True"
         DragOver="OnShellDragOver"
         Drop="OnShellDrop"

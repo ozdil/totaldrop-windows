@@ -157,8 +157,6 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
 
     public string PreferredLanguageTags { get; private set; } = string.Empty;
 
-    public BridgeUiBundleDto? CurrentBundle { get; private set; }
-
     public string LanguageTag { get => _languageTag; private set => SetField(ref _languageTag, value); }
     public string RegionTag { get => _regionTag; private set => SetField(ref _regionTag, value); }
     public string FlowDirection { get => _flowDirection; private set => SetField(ref _flowDirection, value); }
@@ -271,7 +269,6 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
 
     public void ApplyBundle(BridgeUiBundleDto bundle, string preferredLanguageTags)
     {
-        CurrentBundle = bundle;
         PreferredLanguageTags = preferredLanguageTags;
         LanguageTag = bundle.LanguageTag;
         RegionTag = bundle.RegionTag;
@@ -508,7 +505,8 @@ public sealed partial class TransferItemModel : ObservableViewModel
         string formattedSize,
         bool isCounting = false,
         string? removeLabel = null,
-        string? openFolderLabel = null)
+        string? openFolderLabel = null,
+        bool canRevealInFolder = true)
     {
         SafeDisplayName = safeDisplayName;
         ExtendedPath = extendedPath;
@@ -516,6 +514,7 @@ public sealed partial class TransferItemModel : ObservableViewModel
         IsDirectory = isDirectory;
         ByteSize = byteSize;
         IsCounting = isCounting;
+        CanRevealInFolder = canRevealInFolder;
         _formattedSize = formattedSize;
         _removeLabel = removeLabel ?? string.Empty;
         _openFolderLabel = openFolderLabel ?? string.Empty;
@@ -529,6 +528,8 @@ public sealed partial class TransferItemModel : ObservableViewModel
     public string UnprefixedPath { get; }
 
     public bool IsDirectory { get; }
+
+    public bool CanRevealInFolder { get; }
 
     public bool IsCounting { get; set; }
 
@@ -677,8 +678,6 @@ public sealed partial class SendViewModel : ObservableViewModel
     public Action<NotificationEventInput>? BackgroundNotificationReady { get; set; }
 
     public Action? SessionPollingRequested { get; set; }
-
-    public Func<bool>? IsWindowBusyQuery { get; set; }
 
     public ulong ActiveSessionId { get; set; }
 
@@ -1111,32 +1110,37 @@ public sealed partial class SendViewModel : ObservableViewModel
             string safeLeaf = NativeBridge.TrySanitizeFilename(rawLeaf)?.Sanitized
                 ?? item.SafeDisplayPath;
 
+            bool isUnc = string.Equals(item.RootKind, "unc", StringComparison.OrdinalIgnoreCase);
             bool isDir = false;
             ulong size = 0;
             string formattedSize = string.Empty;
-            try
+            if (!isUnc)
             {
-                if (Directory.Exists(item.ExtendedPath))
+                try
                 {
-                    isDir = true;
-                    formattedSize = Strings.SendCounting;
+                    if (Directory.Exists(item.ExtendedPath))
+                    {
+                        isDir = true;
+                        formattedSize = Strings.SendCounting;
+                    }
+                    else if (File.Exists(item.ExtendedPath))
+                    {
+                        FileInfo info = new(item.ExtendedPath);
+                        size = (ulong)Math.Max(0, info.Length);
+                        formattedSize = Strings.FormatBytes(size);
+                    }
                 }
-                else if (File.Exists(item.ExtendedPath))
+                catch (IOException)
                 {
-                    FileInfo info = new(item.ExtendedPath);
-                    size = (ulong)Math.Max(0, info.Length);
-                    formattedSize = Strings.FormatBytes(size);
+                    // Keep item listed; Rust scan reports authoritative storage error if unreadable.
                 }
-            }
-            catch (IOException)
-            {
-                // Keep item listed; Rust scan reports authoritative storage error if unreadable.
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // Keep item listed; Rust scan reports authoritative storage error if unreadable.
+                catch (UnauthorizedAccessException)
+                {
+                    // Keep item listed; Rust scan reports authoritative storage error if unreadable.
+                }
             }
 
+            bool canReveal = !isUnc && ShellRevealPlanner.CanRevealItemPath(item.UnprefixedPath);
             SelectedItems.Add(new TransferItemModel(
                 safeLeaf,
                 item.ExtendedPath,
@@ -1146,7 +1150,8 @@ public sealed partial class SendViewModel : ObservableViewModel
                 formattedSize,
                 isCounting: isDir,
                 removeLabel: Strings.SendRemove,
-                openFolderLabel: Strings.OpenFolder));
+                openFolderLabel: Strings.OpenFolder,
+                canRevealInFolder: canReveal));
         }
 
         SelectionError = string.Empty;
