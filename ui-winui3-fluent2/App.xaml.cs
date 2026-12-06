@@ -445,16 +445,21 @@ public partial class App : Application
                         }
                         finally
                         {
-                            if (server.IsConnected)
+                            // Always call Disconnect() after WaitForConnectionAsync succeeds — even when
+                            // ReadAsync returned 0 (PipeState.Broken sets IsConnected to false) — so Win32
+                            // DisconnectNamedPipe resets the persistent FirstPipeInstance handle back to
+                            // Disconnected for the next WaitForConnectionAsync().
+                            try
                             {
-                                try
-                                {
-                                    server.Disconnect();
-                                }
-                                catch (IOException)
-                                {
-                                    // Client disconnected concurrently before Disconnect().
-                                }
+                                server.Disconnect();
+                            }
+                            catch (InvalidOperationException)
+                            {
+                                // Pipe was already in the Disconnected state.
+                            }
+                            catch (IOException)
+                            {
+                                // Underlying pipe handle faulted; outer loop will dispose and recreate.
                             }
                         }
                     }
