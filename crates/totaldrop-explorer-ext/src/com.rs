@@ -54,7 +54,8 @@ use windows_sys::core::{BOOL, GUID, HRESULT, IID_IUnknown, IUnknown_Vtbl, PCWSTR
 use crate::{
     CLSID_TOTALDROP_EXPLORER_COMMAND_U128, HRESULT_ERROR_BUFFER_OVERFLOW,
     MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec, hresult_from_win32,
-    parse_mui_multi_sz, prepare_explorer_envelope, resolve_verb_title, sibling_app_exe_path,
+    parse_mui_multi_sz, prepare_explorer_envelope, resolve_verb_title, resolve_verb_tooltip,
+    sibling_app_exe_path,
 };
 
 /// `CLSID` of TotalDrop's File Explorer `IExplorerCommand` server
@@ -627,7 +628,17 @@ unsafe extern "system" fn cmd_get_tool_tip(
         }
         // SAFETY: Caller passed a valid writable `ppsz_infotip` out-pointer.
         unsafe { *ppsz_infotip = ptr::null_mut() };
-        E_NOTIMPL
+
+        let preferred = query_preferred_ui_languages();
+        let tooltip = resolve_verb_tooltip(&preferred);
+        match alloc_co_task_mem_wstr(&tooltip) {
+            Ok(wstr) => {
+                // SAFETY: `ppsz_infotip` was validated non-null above.
+                unsafe { *ppsz_infotip = wstr };
+                S_OK
+            }
+            Err(hr) => hr,
+        }
     })
 }
 
@@ -1599,17 +1610,17 @@ mod tests {
         assert_eq!(hr_canonical, S_OK);
         assert!(guid_eq(&canonical, &CLSID_TOTALDROP_EXPLORER_COMMAND));
 
-        // GetFlags == ECF_DEFAULT, GetToolTip == E_NOTIMPL, EnumSubCommands == E_NOTIMPL.
+        // GetFlags == ECF_DEFAULT, GetToolTip(null) == E_POINTER, EnumSubCommands == E_NOTIMPL.
         let mut flags: i32 = -1;
         // SAFETY: Valid out-pointer.
         let hr_flags = unsafe { (cmd_vtbl.get_flags)(cmd1, &mut flags) };
         assert_eq!(hr_flags, S_OK);
         assert_eq!(flags, ECF_DEFAULT);
 
-        let mut tip: PWSTR = ptr::null_mut();
-        // SAFETY: Valid out-pointer.
-        let hr_tip = unsafe { (cmd_vtbl.get_tool_tip)(cmd1, ptr::null_mut(), &mut tip) };
-        assert_eq!(hr_tip, E_NOTIMPL);
+        // SAFETY: Explicit null-pointer contract check on GetToolTip.
+        let hr_tip_null =
+            unsafe { (cmd_vtbl.get_tool_tip)(cmd1, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(hr_tip_null, E_POINTER);
 
         let mut sub: *mut c_void = ptr::null_mut();
         // SAFETY: Valid out-pointer.
@@ -1628,7 +1639,7 @@ mod tests {
             "unexpected icon spec: {icon_spec}"
         );
 
-        // GetTitle honors SetThreadPreferredUILanguages.
+        // GetTitle and GetToolTip honor SetThreadPreferredUILanguages.
         {
             let _restore = ThreadMuiRestore;
             let mut tr_multi: Vec<u16> = "tr-TR".encode_utf16().collect();
@@ -1646,6 +1657,14 @@ mod tests {
             let title = read_co_task_mem_wstr_and_free(title_wstr)
                 .ok_or("GetTitle returned null string")?;
             assert_eq!(title, resolve_verb_title(["tr-TR"]));
+
+            let mut tip_wstr: PWSTR = ptr::null_mut();
+            // SAFETY: Valid out-pointer.
+            let hr_tip = unsafe { (cmd_vtbl.get_tool_tip)(cmd1, ptr::null_mut(), &mut tip_wstr) };
+            assert_eq!(hr_tip, S_OK);
+            let tip = read_co_task_mem_wstr_and_free(tip_wstr)
+                .ok_or("GetToolTip returned null string")?;
+            assert_eq!(tip, resolve_verb_tooltip(["tr-TR"]));
         }
 
         // GetState: null/0 -> ECS_HIDDEN, 1 -> ECS_ENABLED.

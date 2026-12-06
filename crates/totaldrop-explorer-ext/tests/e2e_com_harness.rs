@@ -22,7 +22,7 @@ use std::error::Error as StdError;
 use totaldrop_explorer_ext::{
     CLSID_TOTALDROP_EXPLORER_COMMAND_STR, HRESULT_ERROR_BUFFER_OVERFLOW,
     MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec, prepare_explorer_envelope,
-    resolve_verb_title,
+    resolve_verb_title, resolve_verb_tooltip,
 };
 
 type TestResult = Result<(), Box<dyn StdError>>;
@@ -49,6 +49,11 @@ fn explorer_ext_cross_platform_clsid_icon_and_5_locale_golden_parity() -> TestRe
     for (tag, expected) in golden {
         let actual = resolve_verb_title(&[tag.to_owned()]);
         assert_eq!(actual, expected, "verb title mismatch for locale {tag}");
+        let tooltip = resolve_verb_tooltip(&[tag.to_owned()]);
+        assert!(
+            !tooltip.trim().is_empty() && tooltip != "desktopComment",
+            "verb tooltip missing for locale {tag}"
+        );
     }
 
     let ok_10k: Vec<String> = (0..MAX_EXPLORER_SELECTION_ITEMS)
@@ -80,7 +85,9 @@ mod win_com_e2e {
         IID_ICLASS_FACTORY, IID_IEXPLORER_COMMAND, IShellItem, IShellItemArray,
         IShellItemArrayVtbl, IShellItemVtbl, guid_eq,
     };
-    use totaldrop_explorer_ext::{HRESULT_ERROR_BUFFER_OVERFLOW, MAX_EXPLORER_SELECTION_ITEMS};
+    use totaldrop_explorer_ext::{
+        HRESULT_ERROR_BUFFER_OVERFLOW, MAX_EXPLORER_SELECTION_ITEMS, resolve_verb_tooltip,
+    };
     use totaldrop_windows_bridge::activation::{ActivationPayload, session_named_pipe_path};
     use totaldrop_windows_bridge::ipc_router::IpcFrameDecoder;
     use windows_sys::Win32::Foundation::{
@@ -745,6 +752,15 @@ mod win_com_e2e {
         assert_eq!(hr_title, S_OK);
         assert_eq!(take_co_task_mem_wstr(title_ptr)?, "Send with TotalDrop");
 
+        let mut tip_ptr: PWSTR = ptr::null_mut();
+        // SAFETY: Valid COM call on live `IExplorerCommand`.
+        let hr_tip = unsafe { (cmd.vtbl().get_tool_tip)(cmd.raw(), ptr::null_mut(), &mut tip_ptr) };
+        assert_eq!(hr_tip, S_OK);
+        assert_eq!(
+            take_co_task_mem_wstr(tip_ptr)?,
+            resolve_verb_tooltip(["en-US"])
+        );
+
         let mut icon_ptr: PWSTR = ptr::null_mut();
         // SAFETY: Valid COM call on live `IExplorerCommand`.
         let hr_icon = unsafe { (cmd.vtbl().get_icon)(cmd.raw(), ptr::null_mut(), &mut icon_ptr) };
@@ -945,11 +961,11 @@ mod win_com_e2e {
         assert_eq!(hr_st0, S_OK);
         assert_eq!(st0, ECS_HIDDEN);
 
-        // GetToolTip & EnumSubCommands -> E_NOTIMPL
-        let mut tip: PWSTR = ptr::null_mut();
-        // SAFETY: Valid COM call.
-        let hr_tip = unsafe { (cmd.vtbl().get_tool_tip)(cmd.raw(), ptr::null_mut(), &mut tip) };
-        assert_eq!(hr_tip, E_NOTIMPL);
+        // GetToolTip(null) -> E_POINTER; EnumSubCommands -> E_NOTIMPL
+        // SAFETY: Explicit null-pointer contract check on GetToolTip.
+        let hr_tip =
+            unsafe { (cmd.vtbl().get_tool_tip)(cmd.raw(), ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(hr_tip, E_POINTER);
         let mut enum_out: *mut c_void = ptr::null_mut();
         // SAFETY: Valid COM call.
         let hr_enum = unsafe { (cmd.vtbl().enum_sub_commands)(cmd.raw(), &mut enum_out) };

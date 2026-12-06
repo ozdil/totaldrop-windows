@@ -678,6 +678,8 @@ public sealed partial class SendViewModel : ObservableViewModel
 
     public Action? SessionPollingRequested { get; set; }
 
+    public Func<bool>? IsWindowBusyQuery { get; set; }
+
     public ulong ActiveSessionId { get; set; }
 
     public ulong DoneBytes { get; private set; }

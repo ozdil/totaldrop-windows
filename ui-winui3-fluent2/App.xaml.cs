@@ -6,6 +6,7 @@ using System.IO.Pipes;
 using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
 using TotalDrop.WinUI.Interop;
 using TotalDrop.WinUI.Services;
 using Windows.ApplicationModel.Activation;
@@ -205,7 +206,10 @@ public partial class App : Application
         {
             case ExtendedActivationKind.AppNotification:
             {
-                _mainWindow.BringToForeground();
+                string? argument = activation.Data is AppNotificationActivatedEventArgs toastArgs
+                    ? toastArgs.Argument
+                    : null;
+                _mainWindow.HandleNotificationActivation(argument);
                 break;
             }
 

@@ -38,6 +38,8 @@ public sealed class NotificationPlannerTests
 
         public string ErrorOther => FormatMessage("errorOther");
 
+        public string OpenFolder => FormatMessage("openFolder");
+
         public string FormatMessage(string key, params MessageArg[] args)
         {
             if (NativeBridge.TryFormatMessage(key, args, langTag, regionTag, out string formatted, out _))
@@ -498,6 +500,75 @@ public sealed class NotificationPlannerTests
         Assert.NotNull(recvAllFailed);
         Assert.Equal(expectedFailBody, recvAllFailed.Body);
         Assert.NotEqual(enLoc.ReceiveDone, recvAllFailed.Body);
-        _ = ParseAndAssertToastStructure(recvAllFailed.XmlPayload);
+        XDocument recvAllFailedDoc = ParseAndAssertToastStructure(recvAllFailed.XmlPayload);
+        Assert.Empty(recvAllFailedDoc.Descendants("actions"));
+    }
+
+    [Fact]
+    public void ReceiveFilesDone_EmitsLocalizedOpenFolderActionAndEscapesHostileLabels()
+    {
+        foreach (string lang in new[] { "en-US", "tr-TR", "ar-EG" })
+        {
+            RustBackedNotificationLocalizer loc = new(lang, lang);
+            PlannedToastNotification? recvFilesDone = NotificationPlanner.TryPlan(
+                new NotificationEventInput(
+                    TransferRole.Receive,
+                    TransferLifecycleStage.Done,
+                    WindowActive: false,
+                    IsText: false,
+                    FilesOk: 2,
+                    SavedToFolder: @"C:\Users\demo\Downloads\TotalDrop"),
+                loc);
+
+            Assert.NotNull(recvFilesDone);
+            XDocument doc = ParseAndAssertToastStructure(recvFilesDone.XmlPayload);
+            XElement[] actions = doc.Descendants("action").ToArray();
+            Assert.Single(actions);
+            Assert.Equal(loc.OpenFolder, actions[0].Attribute("content")?.Value);
+            Assert.Equal(NotificationPlanner.OpenFolderActionArgument, actions[0].Attribute("arguments")?.Value);
+            Assert.Equal("foreground", actions[0].Attribute("activationType")?.Value);
+
+            // Toast action argument must NEVER embed filesystem paths.
+            Assert.DoesNotContain("Downloads", actions[0].Attribute("arguments")?.Value ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+            // Text-only receive done, Send done, Offer, Declined, and Failed emit zero actions.
+            PlannedToastNotification? recvTextDone = NotificationPlanner.TryPlan(
+                new NotificationEventInput(TransferRole.Receive, TransferLifecycleStage.Done, WindowActive: false, IsText: true, ByteCount: 64),
+                loc);
+            Assert.NotNull(recvTextDone);
+            Assert.Empty(ParseAndAssertToastStructure(recvTextDone.XmlPayload).Descendants("actions"));
+
+            PlannedToastNotification? sendDone = NotificationPlanner.TryPlan(
+                new NotificationEventInput(TransferRole.Send, TransferLifecycleStage.Done, WindowActive: false, IsText: false, FilesOk: 1),
+                loc);
+            Assert.NotNull(sendDone);
+            Assert.Empty(ParseAndAssertToastStructure(sendDone.XmlPayload).Descendants("actions"));
+
+            PlannedToastNotification? offer = NotificationPlanner.TryPlan(
+                new NotificationEventInput(TransferRole.Receive, TransferLifecycleStage.Offer, WindowActive: false, IsText: false, OfferFiles: 1, ByteCount: 128),
+                loc);
+            Assert.NotNull(offer);
+            Assert.Empty(ParseAndAssertToastStructure(offer.XmlPayload).Descendants("actions"));
+        }
+
+        // Strict action argument matching rejects spoofed or path-bearing payloads.
+        Assert.True(NotificationPlanner.IsOpenFolderAction("action=open_folder"));
+        Assert.True(NotificationPlanner.IsOpenFolderAction("  action=open_folder  "));
+        Assert.False(NotificationPlanner.IsOpenFolderAction(null));
+        Assert.False(NotificationPlanner.IsOpenFolderAction(string.Empty));
+        Assert.False(NotificationPlanner.IsOpenFolderAction("activate"));
+        Assert.False(NotificationPlanner.IsOpenFolderAction("action=open_folder&path=C:\\evil"));
+
+        // Hostile XML characters and control/Bidi chars in action label are safely escaped.
+        string xml = NotificationPlanner.BuildToastXml(
+            "TotalDrop",
+            "Saved",
+            actionLabel: "Open \"<folder>&'\u202E\0",
+            actionArgument: NotificationPlanner.OpenFolderActionArgument);
+        XDocument hostileDoc = ParseAndAssertToastStructure(xml);
+        XElement action = Assert.Single(hostileDoc.Descendants("action"));
+        Assert.Equal("Open \"<folder>&'", action.Attribute("content")?.Value);
+        Assert.DoesNotContain("\u202E", xml, StringComparison.Ordinal);
+        Assert.DoesNotContain("\0", xml, StringComparison.Ordinal);
     }
 }
