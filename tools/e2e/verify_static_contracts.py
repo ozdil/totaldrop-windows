@@ -1801,43 +1801,69 @@ def check_zero_hardcoded_english_xaml(root: Path) -> None:
                     )
 
 
-def check_kose_motion_rtl_hc_a11y(root: Path) -> None:
+def check_beam_drop_motion_rtl_hc_a11y(root: Path) -> None:
+    # Check zero occurrences of legacy Köşe violet colors and custom card brushes
+    all_xamls = iter_app_files(root, "*.xaml")
+    legacy_violets = ("#6D4AE0", "#A68BFF", "#F4F2FB", "#22184F")
+    legacy_brushes = ("TotalDropCardBackgroundBrush", "TotalDropCardStrokeBrush")
+
+    for xaml_path in all_xamls:
+        rel = xaml_path.relative_to(root)
+        content = xaml_path.read_text(encoding="utf-8")
+        content_upper = content.upper()
+        for violet in legacy_violets:
+            if violet in content_upper:
+                raise ValueError(f"{rel}: forbidden legacy Köşe violet color {violet} found")
+        for brush in legacy_brushes:
+            if brush in content:
+                raise ValueError(f"{rel}: forbidden legacy brush {brush} found (must use Fluent 2 system resources)")
+
+    # Also verify Package.*.appxmanifest VisualElements BackgroundColor uses ADR 0030 #14161D (never legacy #6D4AE0)
+    for manifest_rel in (
+        "target-x86_64/Package.x64.appxmanifest",
+        "target-arm64/Package.arm64.appxmanifest",
+    ):
+        manifest_text = (root / manifest_rel).read_text(encoding="utf-8")
+        if "#6D4AE0" in manifest_text.upper():
+            raise ValueError(f"{manifest_rel}: forbidden legacy Köşe violet BackgroundColor #6D4AE0 found")
+        if 'BackgroundColor="#14161D"' not in manifest_text:
+            raise ValueError(f"{manifest_rel}: missing ADR 0030 BackgroundColor=\"#14161D\"")
+
     app_xaml_path = root / "ui-winui3-fluent2" / "App.xaml"
     app_xaml = app_xaml_path.read_text(encoding="utf-8")
     for token in (
-        "#6D4AE0",
-        "#F4F2FB",
-        "#A68BFF",
-        "#22184F",
-        "M55 15H97V57A42 42 0 1 1 55 15Z",
-        "M37 58 L50 71 L74 45",
-        "HighContrast",
-        "SystemColorHighlightColor",
-        "SystemColorWindowColor",
+        "#14161D",
+        "#F2F4F8",
         "SystemColorWindowTextColor",
+        "TotalDropBeamDropPathData",
+        "M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z",
+        "TotalDropBeamDoneDropletPathData",
+        "M56.00 13.00L80.75 37.75A35.00 35.00 0 1 1 31.25 37.75Z",
+        "TotalDropBeamDoneCheckPathData",
+        "M41 63L52 74L72 52",
     ):
         if token not in app_xaml:
-            raise ValueError(f"ui-winui3-fluent2/App.xaml missing required Kose/HighContrast token {token!r}")
+            raise ValueError(f"ui-winui3-fluent2/App.xaml missing required ADR 0030 token/resource {token!r}")
 
-    # Check Kose Viewbox FlowDirection="LeftToRight", pivot (55, 57), 3.2s storyboard, Done StrokeThickness=9
-    kose_pages = (
+    # Check Viewbox FlowDirection="LeftToRight", 2.4s pulse storyboard, zero RotateTransform on brand mark
+    beam_pages = (
         "ui-winui3-fluent2/MainWindow.xaml",
         "ui-winui3-fluent2/Views/SendPage.xaml",
         "ui-winui3-fluent2/Views/ReceivePage.xaml",
     )
-    for rel in kose_pages:
+    for rel in beam_pages:
         raw = (root / rel).read_text(encoding="utf-8")
         tree = ET.fromstring(raw)
         parent_map = {child: parent for parent in tree.iter() for child in parent}
 
-        kose_paths = 0
+        beam_paths = 0
         done_checks = 0
         for el in tree.iter():
             tag = el.tag.split("}", 1)[-1]
             if tag == "Path":
                 data_attr = el.attrib.get("Data", "")
-                if data_attr == "M55 15H97V57A42 42 0 1 1 55 15Z":
-                    kose_paths += 1
+                if "M56.00 13.00L77.39 34.39" in data_attr:
+                    beam_paths += 1
                     # Must have ancestor Viewbox with FlowDirection="LeftToRight"
                     cur = parent_map.get(el)
                     found_ltr_vb = False
@@ -1848,24 +1874,25 @@ def check_kose_motion_rtl_hc_a11y(root: Path) -> None:
                             break
                         cur = parent_map.get(cur)
                     if not found_ltr_vb:
-                        raise ValueError(f"{rel}: Kose mark <Path> is missing ancestor <Viewbox FlowDirection=\"LeftToRight\">")
-                elif data_attr == "M37 58 L50 71 L74 45":
+                        raise ValueError(f"{rel}: Beam Drop mark <Path> is missing ancestor <Viewbox FlowDirection=\"LeftToRight\">")
+                elif data_attr == "M41 63L52 74L72 52":
                     done_checks += 1
                     if el.attrib.get("StrokeThickness") != "9":
                         raise ValueError(f"{rel}: Done checkmark StrokeThickness != '9'")
             elif tag == "RotateTransform":
-                if el.attrib.get("CenterX") != "55" or el.attrib.get("CenterY") != "57":
-                    raise ValueError(f"{rel}: RotateTransform pivot must be (55, 57), got ({el.attrib.get('CenterX')}, {el.attrib.get('CenterY')})")
+                xname = next((v for k, v in el.attrib.items() if k.endswith("}Name")), "")
+                if "BrandMark" in xname or "Rotate" in xname:
+                    raise ValueError(f"{rel}: forbidden RotateTransform {xname} found on brand mark (ADR 0030 requires 0° rotation)")
 
-        if kose_paths == 0:
-            raise ValueError(f"{rel}: missing Kose mark <Path Data='M55 15H97V57A42 42 0 1 1 55 15Z'>")
+        if beam_paths == 0:
+            raise ValueError(f"{rel}: missing Beam Drop mark <Path Data='...'>")
         if done_checks == 0:
-            raise ValueError(f"{rel}: missing Done checkmark <Path Data='M37 58 L50 71 L74 45'>")
-        if "0:0:3.2" not in raw or (
+            raise ValueError(f"{rel}: missing Done checkmark <Path Data='M41 63L52 74L72 52'>")
+        if 'Duration="0:0:2.4"' not in raw or (
             'ControlPoint1="0.65,0"' not in raw or 'ControlPoint2="0.35,1"' not in raw
         ):
             raise ValueError(
-                f"{rel}: missing 3.2s Kose Storyboard with KeySpline ControlPoint1='0.65,0' ControlPoint2='0.35,1'"
+                f"{rel}: missing 2.4s Beam Pulse Storyboard with Duration=\"0:0:2.4\" and KeySpline ControlPoint1='0.65,0' ControlPoint2='0.35,1'"
             )
 
     # Reduced-motion UISettings.AnimationsEnabled & HighContrast SystemBackdrop = null in C#
@@ -1926,6 +1953,9 @@ def check_kose_motion_rtl_hc_a11y(root: Path) -> None:
                     raise ValueError(f"{rel}: <TextBlock> missing TextWrapping='Wrap'")
                 if el.attrib.get("IsTextScaleFactorEnabled") != "True":
                     raise ValueError(f"{rel}: <TextBlock> missing IsTextScaleFactorEnabled='True'")
+
+
+check_kose_motion_rtl_hc_a11y = check_beam_drop_motion_rtl_hc_a11y
 
 
 def check_m2_ui_page_audits(root: Path) -> None:
@@ -2902,7 +2932,7 @@ def verify_all_static(root: Path, milestone: str) -> None:
         check_no_cloud_roaming(root)
         check_resw_critical_security_keys(root)
         check_zero_hardcoded_english_xaml(root)
-        check_kose_motion_rtl_hc_a11y(root)
+        check_beam_drop_motion_rtl_hc_a11y(root)
         check_m2_ui_page_audits(root)
     if milestone in ("M3", "M4"):
         check_m3_explorer_com_manifest(root)
@@ -2998,8 +3028,9 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
     # --- M1 Tests (28 static + mutation tests) ---
     def t1_f01_01() -> str:
         check_rust_safety_isolation(root)
+        cargo_bin = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
         p = subprocess.run(
-            ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+            [cargo_bin, "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -3748,19 +3779,19 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
             return "zero hardcoded English XAML literals PASS; attributes, Message, inner text, HelpText & ToolTip caught"
 
         def t1_f14_01() -> str:
-            check_kose_motion_rtl_hc_a11y(root)
-            return "Kose path, pivot (55,57), palette, 3.2s spline storyboard, Done check, AnimationsEnabled verified"
+            check_beam_drop_motion_rtl_hc_a11y(root)
+            return "ADR 0030 Beam Drop path, Monochrome Ink palette, 2.4s pulse storyboard, AnimationsEnabled verified"
 
         def t1_f14_02() -> str:
-            check_kose_motion_rtl_hc_a11y(root)
-            return "Kose/TransferCode/VerificationWords LTR + en-US and HighContrast SystemColor dictionary verified"
+            check_beam_drop_motion_rtl_hc_a11y(root)
+            return "Beam Drop/TransferCode/VerificationWords LTR + en-US and HighContrast SystemColor dictionary verified"
 
         def t1_f14_03() -> str:
-            check_kose_motion_rtl_hc_a11y(root)
+            check_beam_drop_motion_rtl_hc_a11y(root)
             return "100% interactive controls have AutomationProperties.Name & TextBlocks wrap+scale"
 
         def t2_f14_01() -> str:
-            check_kose_motion_rtl_hc_a11y(root)
+            check_beam_drop_motion_rtl_hc_a11y(root)
             with tempfile.TemporaryDirectory(prefix="td-f14-01-") as tmp:
                 t = Path(tmp)
                 a = t / "a"
@@ -3778,8 +3809,14 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
                 c = t / "c"
                 _copy_lightweight_tree(root, c, m1_light_paths)
                 mw_c = c / "ui-winui3-fluent2" / "MainWindow.xaml"
-                mw_c.write_text(mw_c.read_text(encoding="utf-8").replace('CenterX="55"', 'CenterX="50"', 1), encoding="utf-8")
-                _expect_fail_proc(_run_self_on(c, "M2"), "T2-F14-01(c1)", ("(55, 57)",))
+                mw_c.write_text(mw_c.read_text(encoding="utf-8").replace('Duration="0:0:2.4"', 'Duration="0:0:3.2"'), encoding="utf-8")
+                _expect_fail_proc(_run_self_on(c, "M2"), "T2-F14-01(c1)", ('Duration="0:0:2.4"',))
+
+                c3 = t / "c3"
+                _copy_lightweight_tree(root, c3, m1_light_paths)
+                mw_c3 = c3 / "ui-winui3-fluent2" / "MainWindow.xaml"
+                mw_c3.write_text(mw_c3.read_text(encoding="utf-8").replace('<TranslateTransform', '<RotateTransform x:Name="BrandMarkRotate" /><TranslateTransform', 1), encoding="utf-8")
+                _expect_fail_proc(_run_self_on(c3, "M2"), "T2-F14-01(c3)", ("RotateTransform",))
 
                 c2 = t / "c2"
                 _copy_lightweight_tree(root, c2, m1_light_paths)

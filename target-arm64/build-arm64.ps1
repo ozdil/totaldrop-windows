@@ -772,6 +772,8 @@ $SavedRustFlags = [System.Environment]::GetEnvironmentVariable("RUSTFLAGS")
 $SavedEncodedRustFlags = [System.Environment]::GetEnvironmentVariable("CARGO_ENCODED_RUSTFLAGS")
 Push-Location $RepoRoot
 try {
+    # Clear ambient RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS so target-arm64/cargo-config.toml
+    # (+crt-static, SIMD, /GUARD:CF, /DEPENDENTLOADFLAG:0x800, ASLR, NX) applies in full.
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
     Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
     $cargoArgs = @(

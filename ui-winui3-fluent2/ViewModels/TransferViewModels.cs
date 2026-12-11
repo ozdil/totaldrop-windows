@@ -2182,6 +2182,7 @@ public sealed partial class SettingsViewModel : ObservableViewModel
     private string _savedServerUrl;
     private string _serverUrlError = string.Empty;
     private bool _privacyModeEnabled;
+    private bool _sendToIntegrationEnabled;
 
     public SettingsViewModel(UiStringsViewModel? strings = null, SettingsStore? store = null)
     {
@@ -2190,6 +2191,15 @@ public sealed partial class SettingsViewModel : ObservableViewModel
         _savedServerUrl = Store.Current.RendezvousServer;
         _serverUrlInput = _savedServerUrl;
         _privacyModeEnabled = Store.Current.PrivacyRelayOnly;
+        _sendToIntegrationEnabled = Store.SendToIntegrationEnabled;
+
+        Strings.PropertyChanged += (s, e) =>
+        {
+            if (e.PropertyName == nameof(UiStringsViewModel.ExplorerSendWith) && SendToIntegrationEnabled)
+            {
+                SyncSendToShortcut();
+            }
+        };
     }
 
     internal static SettingsViewModel CreateDesignPlaceholder() =>
@@ -2245,6 +2255,12 @@ public sealed partial class SettingsViewModel : ObservableViewModel
     {
         get => _privacyModeEnabled;
         private set => SetField(ref _privacyModeEnabled, value);
+    }
+
+    public bool SendToIntegrationEnabled
+    {
+        get => _sendToIntegrationEnabled;
+        private set => SetField(ref _sendToIntegrationEnabled, value);
     }
 
     public bool CanSaveServer =>
@@ -2312,5 +2328,22 @@ public sealed partial class SettingsViewModel : ObservableViewModel
         }
 
         return false;
+    }
+
+    public bool TrySetSendToIntegration(bool enabled)
+    {
+        if (Store.TrySetSendToIntegrationEnabled(enabled))
+        {
+            SendToIntegrationEnabled = enabled;
+            SyncSendToShortcut();
+            return true;
+        }
+
+        return false;
+    }
+
+    public void SyncSendToShortcut()
+    {
+        WindowsSendToService.Sync(SendToIntegrationEnabled, Strings.ExplorerSendWith);
     }
 }

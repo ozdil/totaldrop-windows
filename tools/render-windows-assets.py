@@ -2,13 +2,18 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Deterministic generator and verifier for TotalDrop Windows 11 Kose MSIX assets.
+"""Deterministic generator and verifier for TotalDrop Windows 11 ADR 0030 Beam Drop MSIX assets.
 
-Renders the canonical Kose brand geometry (`M55 15H97V57A42 42 0 1 1 55 15Z`)
+Renders the canonical ADR 0030 Beam Drop brand geometry
+(`M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z`)
+in Monochrome Ink (#14161D Obsidian Ink / #F2F4F8 Chalk White)
 using exact analytical scanline rasterization with 4x BOX supersampling into:
   - 45 scale/targetsize/altform-qualified PNG files (zero unqualified duplicates
     so `MakePri.exe` never emits `PRI175` duplicate entry errors), and
-  - 1 multi-resolution PNG-in-ICO Win32 application icon (`TotalDrop.ico`).
+  - 3 multi-resolution PNG-in-ICO Win32 application icons:
+    - `TotalDrop.ico` (default app icon)
+    - `TotalDrop-Light.ico` (Explorer command icon 101, light ground / dark mark)
+    - `TotalDrop-Dark.ico` (Explorer command icon 102, dark ground / light mark)
 
 Usage:
   python3 tools/render-windows-assets.py --write
@@ -31,29 +36,27 @@ from PIL import Image
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "ui-winui3-fluent2" / "Assets"
 
-# Canonical Kose SVG mark geometry (112x112 viewBox) and brand palette.
-MARK_PATH = "M55 15H97V57A42 42 0 1 1 55 15Z"
+# Canonical ADR 0030 Beam Drop SVG mark geometry (112x112 viewBox) and Monochrome Ink palette.
+MARK_PATH = (
+    "M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z"
+)
 VIEWBOX = 112.0
-CIRCLE_CX = 55.0
-CIRCLE_CY = 57.0
-CIRCLE_R = 42.0
-CORNER_X_MIN = 55.0
-CORNER_X_MAX = 97.0
-CORNER_Y_MIN = 15.0
-CORNER_Y_MAX = 57.0
 PLATED_MARK_SCALE = 0.68
 ICO_CORNER_RADIUS = 22.0
 SUPERSAMPLE = 4
 
-VIOLET_RGB = (0x6D, 0x4A, 0xE0)
-PAPER_RGB = (0xF4, 0xF2, 0xFB)
-GLOW_RGB = (0xA6, 0x8B, 0xFF)
+# ADR 0030 Monochrome Ink brand palette tokens for all assets.
+OBSIDIAN_RGB = (0x14, 0x16, 0x1D)  # Obsidian Ink #14161D
+CHALK_RGB = (0xF2, 0xF4, 0xF8)     # Chalk White #F2F4F8
 
-VIOLET_RGBA = (*VIOLET_RGB, 255)
-PAPER_RGBA = (*PAPER_RGB, 255)
+OBSIDIAN_RGBA = (*OBSIDIAN_RGB, 255)
+CHALK_RGBA = (*CHALK_RGB, 255)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ICO_SIZES: tuple[int, ...] = (16, 24, 32, 48, 256)
+ICO_FILENAME = "TotalDrop.ico"
+ICO_LIGHT_FILENAME = "TotalDrop-Light.ico"
+ICO_DARK_FILENAME = "TotalDrop-Dark.ico"
 
 
 @dataclass(frozen=True)
@@ -120,56 +123,67 @@ def build_asset_specs() -> tuple[AssetSpec, ...]:
 
 
 PNG_SPECS: tuple[AssetSpec, ...] = build_asset_specs()
-ICO_FILENAME = "TotalDrop.ico"
 EXPECTED_FILENAMES: frozenset[str] = frozenset(
-    [spec.filename for spec in PNG_SPECS] + [ICO_FILENAME]
+    [spec.filename for spec in PNG_SPECS]
+    + [ICO_FILENAME, ICO_LIGHT_FILENAME, ICO_DARK_FILENAME]
 )
 
 
-def rasterize_kose_mask(
+def rasterize_beam_drop_mask(
     width: int, height: int, mark_scale: float, supersample: int = SUPERSAMPLE
 ) -> Image.Image:
-    """Analytically rasterize the canonical Kose mark into an anti-aliased L-mode mask."""
+    """Analytically rasterize the canonical ADR 0030 Beam Drop mark into an anti-aliased L-mode mask."""
     sw = width * supersample
     sh = height * supersample
     s = (min(width, height) * supersample / VIEWBOX) * mark_scale
     ox = (sw - VIEWBOX * s) / 2.0
     oy = (sh - VIEWBOX * s) / 2.0
-    r_sq = CIRCLE_R * CIRCLE_R
-
     buf = bytearray(sw * sh)
-    y_min = max(0, int(math.floor(oy + CORNER_Y_MIN * s)) - 1)
-    y_max = min(sh - 1, int(math.ceil(oy + (CIRCLE_CY + CIRCLE_R) * s)) + 1)
+    r_sq = 35.0 * 35.0
+
+    y_min = max(0, int(math.floor(oy + 13.0 * s)) - 1)
+    y_max = min(sh - 1, int(math.ceil(oy + 97.5 * s)) + 1)
 
     for y in range(y_min, y_max + 1):
         vy = (y + 0.5 - oy) / s
-        if vy < CORNER_Y_MIN or vy > CIRCLE_CY + CIRCLE_R:
+        if vy < 13.0 or vy > 97.5:
             continue
-        dy = vy - CIRCLE_CY
-        disc = r_sq - dy * dy
-        if disc < 0.0:
-            if not (CORNER_Y_MIN <= vy <= CORNER_Y_MAX):
-                continue
-            vx_min = CORNER_X_MIN
-            vx_max = CORNER_X_MAX
+        if vy <= 37.75:
+            dl = 69.0 - vy
+            dr = 43.0 + vy
         else:
+            dy = vy - 62.5
+            disc = r_sq - dy * dy
+            if disc < 0.0:
+                continue
             dx = math.sqrt(disc)
-            vx_min = CIRCLE_CX - dx
-            vx_max = CIRCLE_CX + dx
-            if CORNER_Y_MIN <= vy <= CORNER_Y_MAX:
-                if CORNER_X_MIN < vx_min:
-                    vx_min = CORNER_X_MIN
-                if CORNER_X_MAX > vx_max:
-                    vx_max = CORNER_X_MAX
+            dl = 56.0 - dx
+            dr = 56.0 + dx
 
-        x0 = max(0, int(math.ceil(ox + vx_min * s - 0.5)))
-        x1 = min(sw - 1, int(math.floor(ox + vx_max * s - 0.5)))
-        if x0 <= x1:
-            row_start = y * sw
-            buf[row_start + x0 : row_start + x1 + 1] = b"\xff" * (x1 - x0 + 1)
+        row_start = y * sw
+        # Interval 1: upper-left half (bounded by beam line x + y <= 111.78)
+        x0_1 = dl
+        x1_1 = min(dr, 111.78 - vy)
+        if x0_1 <= x1_1:
+            px0 = max(0, int(math.ceil(ox + x0_1 * s - 0.5)))
+            px1 = min(sw - 1, int(math.floor(ox + x1_1 * s - 0.5)))
+            if px0 <= px1:
+                buf[row_start + px0 : row_start + px1 + 1] = b"\xff" * (px1 - px0 + 1)
+
+        # Interval 2: lower-right half (bounded by beam line x + y >= 125.22)
+        x0_2 = max(dl, 125.22 - vy)
+        x1_2 = dr
+        if x0_2 <= x1_2:
+            px0 = max(0, int(math.ceil(ox + x0_2 * s - 0.5)))
+            px1 = min(sw - 1, int(math.floor(ox + x1_2 * s - 0.5)))
+            if px0 <= px1:
+                buf[row_start + px0 : row_start + px1 + 1] = b"\xff" * (px1 - px0 + 1)
 
     hi_mask = Image.frombytes("L", (sw, sh), bytes(buf))
     return hi_mask.resize((width, height), resample=Image.Resampling.BOX)
+
+
+rasterize_kose_mask = rasterize_beam_drop_mask
 
 
 def rasterize_rounded_square_mask(
@@ -215,30 +229,46 @@ def render_png_image(spec: AssetSpec) -> Image.Image:
     """Render an RGBA Pillow image for the requested MSIX asset spec."""
     size = (spec.width, spec.height)
     if spec.style == "plated":
-        bg = Image.new("RGBA", size, VIOLET_RGBA)
-        fg = Image.new("RGBA", size, PAPER_RGBA)
-        mask = rasterize_kose_mask(spec.width, spec.height, PLATED_MARK_SCALE)
+        bg = Image.new("RGBA", size, OBSIDIAN_RGBA)
+        fg = Image.new("RGBA", size, CHALK_RGBA)
+        mask = rasterize_beam_drop_mask(spec.width, spec.height, PLATED_MARK_SCALE)
         return Image.composite(fg, bg, mask)
 
     if spec.style == "unplated_dark":
-        rgb = GLOW_RGB
+        rgb = CHALK_RGB
     elif spec.style == "unplated_light":
-        rgb = VIOLET_RGB
+        rgb = OBSIDIAN_RGB
     else:
         raise ValueError(f"unsupported asset style: {spec.style}")
 
     img = Image.new("RGBA", size, (*rgb, 0))
-    mask = rasterize_kose_mask(spec.width, spec.height, 1.0)
+    mask = rasterize_beam_drop_mask(spec.width, spec.height, 1.0)
     img.putalpha(mask)
     return img
 
 
 def render_ico_frame_image(size: int) -> Image.Image:
-    """Render one canonical rounded-square Kose app icon frame for TotalDrop.ico."""
+    """Render one canonical rounded-square Beam Drop app icon frame for TotalDrop.ico."""
     dims = (size, size)
-    plate_rgb = Image.new("RGB", dims, VIOLET_RGB)
-    mark_rgb = Image.new("RGB", dims, PAPER_RGB)
-    mark_mask = rasterize_kose_mask(size, size, PLATED_MARK_SCALE)
+    plate_rgb = Image.new("RGB", dims, OBSIDIAN_RGB)
+    mark_rgb = Image.new("RGB", dims, CHALK_RGB)
+    mark_mask = rasterize_beam_drop_mask(size, size, PLATED_MARK_SCALE)
+    blended = Image.composite(mark_rgb, plate_rgb, mark_mask).convert("RGBA")
+    plate_alpha = rasterize_rounded_square_mask(size)
+    blended.putalpha(plate_alpha)
+    return blended
+
+
+def render_themed_ico_frame_image(size: int, is_light: bool) -> Image.Image:
+    """Render one canonical dual-theme rounded-square icon frame for Light/Dark ICOs."""
+    dims = (size, size)
+    if is_light:
+        plate_rgb = Image.new("RGB", dims, CHALK_RGB)
+        mark_rgb = Image.new("RGB", dims, OBSIDIAN_RGB)
+    else:
+        plate_rgb = Image.new("RGB", dims, OBSIDIAN_RGB)
+        mark_rgb = Image.new("RGB", dims, CHALK_RGB)
+    mark_mask = rasterize_beam_drop_mask(size, size, PLATED_MARK_SCALE)
     blended = Image.composite(mark_rgb, plate_rgb, mark_mask).convert("RGBA")
     plate_alpha = rasterize_rounded_square_mask(size)
     blended.putalpha(plate_alpha)
@@ -414,8 +444,28 @@ def write_all(out_dir: Path) -> int:
     (out_dir / ICO_FILENAME).write_bytes(ico_bytes)
     total_bytes += len(ico_bytes)
 
+    # Render TotalDrop-Light.ico (ID 101: light ground / dark mark)
+    ico_light_frames = [
+        (size, encode_deterministic_png(render_themed_ico_frame_image(size, is_light=True)))
+        for size in ICO_SIZES
+    ]
+    ico_light_bytes = build_ico(ico_light_frames)
+    parse_and_validate_ico(ico_light_bytes, ICO_LIGHT_FILENAME)
+    (out_dir / ICO_LIGHT_FILENAME).write_bytes(ico_light_bytes)
+    total_bytes += len(ico_light_bytes)
+
+    # Render TotalDrop-Dark.ico (ID 102: dark ground / light mark)
+    ico_dark_frames = [
+        (size, encode_deterministic_png(render_themed_ico_frame_image(size, is_light=False)))
+        for size in ICO_SIZES
+    ]
+    ico_dark_bytes = build_ico(ico_dark_frames)
+    parse_and_validate_ico(ico_dark_bytes, ICO_DARK_FILENAME)
+    (out_dir / ICO_DARK_FILENAME).write_bytes(ico_dark_bytes)
+    total_bytes += len(ico_dark_bytes)
+
     print(
-        f"wrote {len(PNG_SPECS)} qualified PNGs + {ICO_FILENAME} "
+        f"wrote {len(PNG_SPECS)} qualified PNGs + {ICO_FILENAME} + {ICO_LIGHT_FILENAME} + {ICO_DARK_FILENAME} "
         f"({len(EXPECTED_FILENAMES)} files, {total_bytes} bytes) -> {out_dir}"
     )
     return 0
@@ -456,7 +506,7 @@ def check_all(out_dir: Path) -> int:
                 actual_rgba = decoded.convert("RGBA").tobytes()
             expected_rgba = render_png_image(spec).tobytes()
             if actual_rgba != expected_rgba:
-                errors.append(f"{spec.filename}: decoded RGBA pixels differ from canonical Kose render")
+                errors.append(f"{spec.filename}: decoded RGBA pixels differ from canonical Beam Drop render")
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
 
@@ -470,7 +520,37 @@ def check_all(out_dir: Path) -> int:
             expected_rgba = render_ico_frame_image(size).tobytes()
             if actual_rgba != expected_rgba:
                 errors.append(
-                    f"{ICO_FILENAME}[{size}x{size}]: decoded RGBA pixels differ from canonical Kose render"
+                    f"{ICO_FILENAME}[{size}x{size}]: decoded RGBA pixels differ from canonical Beam Drop render"
+                )
+    except Exception as exc:  # noqa: BLE001
+        errors.append(str(exc))
+
+    # Verify TotalDrop-Light.ico directory + embedded PNG frames bit-exact RGBA equality.
+    ico_light_path = out_dir / ICO_LIGHT_FILENAME
+    try:
+        ico_light_frames = parse_and_validate_ico(ico_light_path.read_bytes(), ICO_LIGHT_FILENAME)
+        for size in ICO_SIZES:
+            with Image.open(io.BytesIO(ico_light_frames[size])) as decoded:
+                actual_rgba = decoded.convert("RGBA").tobytes()
+            expected_rgba = render_themed_ico_frame_image(size, is_light=True).tobytes()
+            if actual_rgba != expected_rgba:
+                errors.append(
+                    f"{ICO_LIGHT_FILENAME}[{size}x{size}]: decoded RGBA pixels differ from themed render"
+                )
+    except Exception as exc:  # noqa: BLE001
+        errors.append(str(exc))
+
+    # Verify TotalDrop-Dark.ico directory + embedded PNG frames bit-exact RGBA equality.
+    ico_dark_path = out_dir / ICO_DARK_FILENAME
+    try:
+        ico_dark_frames = parse_and_validate_ico(ico_dark_path.read_bytes(), ICO_DARK_FILENAME)
+        for size in ICO_SIZES:
+            with Image.open(io.BytesIO(ico_dark_frames[size])) as decoded:
+                actual_rgba = decoded.convert("RGBA").tobytes()
+            expected_rgba = render_themed_ico_frame_image(size, is_light=False).tobytes()
+            if actual_rgba != expected_rgba:
+                errors.append(
+                    f"{ICO_DARK_FILENAME}[{size}x{size}]: decoded RGBA pixels differ from themed render"
                 )
     except Exception as exc:  # noqa: BLE001
         errors.append(str(exc))
@@ -481,8 +561,8 @@ def check_all(out_dir: Path) -> int:
         return 1
 
     print(
-        f"windows-assets check OK: {len(PNG_SPECS)} qualified PNGs + {ICO_FILENAME} "
-        f"({len(EXPECTED_FILENAMES)} files) verified bit-exact (Kose {MARK_PATH})."
+        f"windows-assets check OK: {len(PNG_SPECS)} qualified PNGs + {ICO_FILENAME} + {ICO_LIGHT_FILENAME} + {ICO_DARK_FILENAME} "
+        f"({len(EXPECTED_FILENAMES)} files) verified bit-exact (ADR 0030 Beam Drop)."
     )
     return 0
 

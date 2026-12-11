@@ -11,31 +11,26 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- Brand Mark (Kose) invariant colors per docs/tasarim.md; High Contrast uses SystemColorWindowTextColor -->
+            <!-- Brand Mark (Beam Drop, ADR 0030) Monochrome Ink tokens per docs/tasarim.md; High Contrast uses SystemColorWindowTextColor -->
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#6D4AE0" />
-                    <SolidColorBrush x:Key="TotalDropCardBackgroundBrush" Color="#B3FFFFFF" />
-                    <SolidColorBrush x:Key="TotalDropCardStrokeBrush" Color="#19000000" />
-                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="#F4F2FB" />
+                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#14161D" />
+                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="#F2F4F8" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#A68BFF" />
-                    <SolidColorBrush x:Key="TotalDropCardBackgroundBrush" Color="#66202020" />
-                    <SolidColorBrush x:Key="TotalDropCardStrokeBrush" Color="#1FFFFFFF" />
-                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="#22184F" />
+                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#F2F4F8" />
+                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="#14161D" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
-                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="{ThemeResource SystemColorHighlightColor}" />
-                    <SolidColorBrush x:Key="TotalDropCardBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
-                    <SolidColorBrush x:Key="TotalDropCardStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
-                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="TotalDropMarkBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="TotalDropMarkOnBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
-            <!-- TotalDrop Kose geometry (112x112 unit canvas, never mirrored in RTL) -->
-            <x:String x:Key="TotalDropKosePathData">M55 15H97V57A42 42 0 1 1 55 15Z</x:String>
-            <x:String x:Key="TotalDropDoneCheckPathData">M37 58 L50 71 L74 45</x:String>
+            <!-- TotalDrop Beam Drop geometry (112x112 unit canvas, never mirrored in RTL, ADR 0030) -->
+            <x:String x:Key="TotalDropBeamDropPathData">M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z</x:String>
+            <x:String x:Key="TotalDropBeamDoneDropletPathData">M56.00 13.00L80.75 37.75A35.00 35.00 0 1 1 31.25 37.75Z</x:String>
+            <x:String x:Key="TotalDropBeamDoneCheckPathData">M41 63L52 74L72 52</x:String>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

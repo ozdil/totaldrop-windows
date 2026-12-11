@@ -19,6 +19,7 @@ namespace TotalDrop.WinUI.Views;
 public sealed partial class SettingsPage : Page
 {
     private bool _suppressPrivacyToggle;
+    private bool _suppressSendToToggle;
     private ContentDialog? _activePrivacyDialog;
 
     public SettingsViewModel ViewModel { get; private set; } = SettingsViewModel.CreateDesignPlaceholder();
@@ -38,6 +39,7 @@ public sealed partial class SettingsPage : Page
             ViewModel = vm;
             Bindings.Update();
             SyncPrivacyToggleFromViewModel();
+            SyncSendToToggleFromViewModel();
         }
     }
 
@@ -101,6 +103,33 @@ public sealed partial class SettingsPage : Page
         finally
         {
             _suppressPrivacyToggle = false;
+        }
+    }
+
+    private void SyncSendToToggleFromViewModel()
+    {
+        _suppressSendToToggle = true;
+        try
+        {
+            SendToIntegrationToggle.IsOn = ViewModel.SendToIntegrationEnabled;
+        }
+        finally
+        {
+            _suppressSendToToggle = false;
+        }
+    }
+
+    private void OnSendToIntegrationToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSendToToggle)
+        {
+            return;
+        }
+
+        bool requestedOn = SendToIntegrationToggle.IsOn;
+        if (!ViewModel.TrySetSendToIntegration(requestedOn))
+        {
+            SyncSendToToggleFromViewModel();
         }
     }
 

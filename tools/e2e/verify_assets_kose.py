@@ -2,12 +2,13 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Opaque-box Kose MSIX visual asset & Win32 .ico geometric oracle (F03).
+"""Opaque-box ADR 0030 Beam Drop visual asset & Win32 dual-theme .ico oracle (F03).
 
 Validates byte-for-byte determinism, exact MRT scale/targetsize dimensions,
 absence of conflicting bare PNGs (PRI175), unplated corner transparency,
-WCAG 2.1 contrast against Windows 11 dark/light taskbars, Kose upper-right
-square-corner asymmetry, and multi-resolution TotalDrop.ico binary framing.
+WCAG 2.1 contrast against Windows 11 dark/light taskbars, ADR 0030 Beam Drop
+45° transfer beam geometry & Monochrome Ink palette, and multi-resolution
+TotalDrop.ico, TotalDrop-Light.ico (101), and TotalDrop-Dark.ico (102) binary framing.
 """
 
 from __future__ import annotations
@@ -141,8 +142,8 @@ def check_scale_and_bare_pngs(assets_dir: Path) -> None:
 def check_unplated_icons(assets_dir: Path) -> None:
     dark_bg = (0x1C, 0x1C, 0x1C)
     light_bg = (0xF3, 0xF3, 0xF3)
-    expected_dark_fg = (0xA6, 0x8B, 0xFF)
-    expected_light_fg = (0x6D, 0x4A, 0xE0)
+    expected_dark_fg = (0xF2, 0xF4, 0xF8)   # Chalk White #F2F4F8 (unplated dark mode)
+    expected_light_fg = (0x14, 0x16, 0x1D)  # Obsidian Ink #14161D (lightunplated light mode)
 
     for size in UNPLATED_SIZES:
         dark_path = assets_dir / f"Square44x44Logo.targetsize-{size}_altform-unplated.png"
@@ -179,32 +180,40 @@ def check_unplated_icons(assets_dir: Path) -> None:
                 raise AssertionError(f"size {size}: altform-unplated and altform-lightunplated are identical")
 
 
-def check_kose_asymmetry_and_palette(assets_dir: Path) -> None:
+def check_beam_drop_geometry_and_palette(assets_dir: Path) -> None:
     scale = 256.0 / 112.0
-    cx = 55.0 * scale
-    cy = 57.0 * scale
-    radius = 42.0 * scale
-    ur = (round(cx + 0.78 * radius), round(cy - 0.78 * radius))
-    ul = (round(cx - 0.78 * radius), round(cy - 0.78 * radius))
+    # Probe points in 112-unit viewBox coordinates:
+    # p_beam: (75, 45) is inside the 45° transfer beam -> must be transparent
+    # p_upper: (37, 45) is inside the upper-left half -> must be opaque with expected_rgb
+    # p_lower: (65, 75) is inside the lower-right half -> must be opaque with expected_rgb
+    p_beam = (round(75.0 * scale), round(45.0 * scale))
+    p_upper = (round(37.0 * scale), round(45.0 * scale))
+    p_lower = (round(65.0 * scale), round(75.0 * scale))
 
     for fname, expected_rgb in (
-        ("Square44x44Logo.targetsize-256_altform-unplated.png", (0xA6, 0x8B, 0xFF)),
-        ("Square44x44Logo.targetsize-256_altform-lightunplated.png", (0x6D, 0x4A, 0xE0)),
+        ("Square44x44Logo.targetsize-256_altform-unplated.png", (0xF2, 0xF4, 0xF8)),
+        ("Square44x44Logo.targetsize-256_altform-lightunplated.png", (0x14, 0x16, 0x1D)),
     ):
         p = assets_dir / fname
         if not p.is_file():
             raise AssertionError(f"missing {fname}")
         with Image.open(p) as img:
             rgba = img.convert("RGBA")
-            ur_px = rgba.getpixel(ur)
-            ul_px = rgba.getpixel(ul)
-            if ur_px[3] <= 200 or ur_px[:3] != expected_rgb:
+            beam_px = rgba.getpixel(p_beam)
+            upper_px = rgba.getpixel(p_upper)
+            lower_px = rgba.getpixel(p_lower)
+
+            if beam_px[3] != 0:
                 raise AssertionError(
-                    f"{fname}: Kose upper-right probe {ur} expected opaque {expected_rgb}, got {ur_px}"
+                    f"{fname}: Beam Drop 45° transfer beam probe {p_beam} must have alpha==0, got {beam_px}"
                 )
-            if ul_px[3] != 0:
+            if upper_px[3] <= 200 or upper_px[:3] != expected_rgb:
                 raise AssertionError(
-                    f"{fname}: Kose upper-left probe {ul} must have alpha==0 (mirrored?), got {ul_px}"
+                    f"{fname}: Beam Drop upper half probe {p_upper} expected opaque {expected_rgb}, got {upper_px}"
+                )
+            if lower_px[3] <= 200 or lower_px[:3] != expected_rgb:
+                raise AssertionError(
+                    f"{fname}: Beam Drop lower half probe {p_lower} expected opaque {expected_rgb}, got {lower_px}"
                 )
 
     tile_path = assets_dir / "Square150x150Logo.scale-200.png"
@@ -212,10 +221,13 @@ def check_kose_asymmetry_and_palette(assets_dir: Path) -> None:
         raise AssertionError(f"missing {tile_path.name}")
     with Image.open(tile_path) as tile:
         pxs = set((r, g, b) for (r, g, b, a) in iter_rgba_pixels(tile) if a >= 250)
-        if (0x6D, 0x4A, 0xE0) not in pxs:
-            raise AssertionError(f"{tile_path.name}: missing canonical #6D4AE0 violet pixels")
-        if (0xF4, 0xF2, 0xFB) not in pxs:
-            raise AssertionError(f"{tile_path.name}: missing canonical #F4F2FB paper pixels")
+        if (0x14, 0x16, 0x1D) not in pxs:
+            raise AssertionError(f"{tile_path.name}: missing canonical #14161D Obsidian Ink pixels")
+        if (0xF2, 0xF4, 0xF8) not in pxs:
+            raise AssertionError(f"{tile_path.name}: missing canonical #F2F4F8 Chalk White pixels")
+
+
+check_kose_asymmetry_and_palette = check_beam_drop_geometry_and_palette
 
 
 def parse_ico_frames(ico_path: Path) -> dict[int, Image.Image]:
@@ -265,6 +277,25 @@ def parse_ico_frames(ico_path: Path) -> dict[int, Image.Image]:
     return frames
 
 
+def check_ico_files(assets_dir: Path) -> None:
+    for ico_name, plate_rgb, mark_rgb in (
+        ("TotalDrop.ico", (0x14, 0x16, 0x1D), (0xF2, 0xF4, 0xF8)),
+        ("TotalDrop-Light.ico", (0xF2, 0xF4, 0xF8), (0x14, 0x16, 0x1D)),
+        ("TotalDrop-Dark.ico", (0x14, 0x16, 0x1D), (0xF2, 0xF4, 0xF8)),
+    ):
+        ico_path = assets_dir / ico_name
+        if not ico_path.is_file():
+            raise AssertionError(f"missing required ICO file: {ico_name}")
+        frames = parse_ico_frames(ico_path)
+        im256 = frames[256]
+        px256 = iter_rgba_pixels(im256)
+        opaque_pxs = set((r, g, b) for (r, g, b, a) in px256 if a >= 250)
+        if plate_rgb not in opaque_pxs:
+            raise AssertionError(f"{ico_name}: missing plate color {plate_rgb}")
+        if mark_rgb not in opaque_pxs:
+            raise AssertionError(f"{ico_name}: missing mark color {mark_rgb}")
+
+
 def check_16x16_coverage(assets_dir: Path) -> None:
     for fname in (
         "Square44x44Logo.targetsize-16_altform-unplated.png",
@@ -282,32 +313,40 @@ def check_16x16_coverage(assets_dir: Path) -> None:
             if not (0.20 <= ratio <= 0.90):
                 raise AssertionError(f"{fname}: 16x16 opaque ratio {ratio:.4f} outside [0.20, 0.90]")
 
-    frames = parse_ico_frames(assets_dir / "TotalDrop.ico")
-    im16 = frames[16]
-    for cx, cy in ((0, 0), (15, 0), (0, 15), (15, 15)):
-        if im16.getpixel((cx, cy))[3] != 0:
-            raise AssertionError(f"TotalDrop.ico 16x16: corner ({cx},{cy}) must be transparent")
-    px16 = iter_rgba_pixels(im16)
-    opaque_ratio = sum(1 for (_, _, _, a) in px16 if a > 0) / len(px16)
-    if not (0.85 <= opaque_ratio <= 0.99):
-        raise AssertionError(f"TotalDrop.ico 16x16: plated opaque ratio {opaque_ratio:.4f} outside [0.85, 0.99]")
-    paper_count = sum(
-        1
-        for (r, g, b, a) in px16
-        if a >= 200 and abs(r - 0xF4) <= 25 and abs(g - 0xF2) <= 25 and abs(b - 0xFB) <= 25
-    )
-    paper_ratio = paper_count / len(px16)
-    if not (0.15 <= paper_ratio <= 0.40):
-        raise AssertionError(
-            f"TotalDrop.ico 16x16: paper #F4F2FB glyph ratio {paper_ratio:.4f} outside [0.15, 0.40]"
+    for ico_name, glyph_rgb in (
+        ("TotalDrop.ico", (0xF2, 0xF4, 0xF8)),
+        ("TotalDrop-Light.ico", (0x14, 0x16, 0x1D)),
+        ("TotalDrop-Dark.ico", (0xF2, 0xF4, 0xF8)),
+    ):
+        frames = parse_ico_frames(assets_dir / ico_name)
+        im16 = frames[16]
+        for cx, cy in ((0, 0), (15, 0), (0, 15), (15, 15)):
+            if im16.getpixel((cx, cy))[3] != 0:
+                raise AssertionError(f"{ico_name} 16x16: corner ({cx},{cy}) must be transparent")
+        px16 = iter_rgba_pixels(im16)
+        opaque_ratio = sum(1 for (_, _, _, a) in px16 if a > 0) / len(px16)
+        if not (0.85 <= opaque_ratio <= 0.99):
+            raise AssertionError(f"{ico_name} 16x16: plated opaque ratio {opaque_ratio:.4f} outside [0.85, 0.99]")
+        glyph_count = sum(
+            1
+            for (r, g, b, a) in px16
+            if a >= 200
+            and abs(r - glyph_rgb[0]) <= 25
+            and abs(g - glyph_rgb[1]) <= 25
+            and abs(b - glyph_rgb[2]) <= 25
         )
+        glyph_ratio = glyph_count / len(px16)
+        if not (0.05 <= glyph_ratio <= 0.40):
+            raise AssertionError(
+                f"{ico_name} 16x16: glyph ratio {glyph_ratio:.4f} outside [0.05, 0.40]"
+            )
 
 
 def verify_directory(assets_dir: Path) -> None:
     check_scale_and_bare_pngs(assets_dir)
     check_unplated_icons(assets_dir)
-    check_kose_asymmetry_and_palette(assets_dir)
-    parse_ico_frames(assets_dir / "TotalDrop.ico")
+    check_beam_drop_geometry_and_palette(assets_dir)
+    check_ico_files(assets_dir)
     check_16x16_coverage(assets_dir)
 
 
@@ -354,12 +393,12 @@ def run_all_f03_tests(assets_dir: Path) -> dict[str, dict[str, Any]]:
         return "verified 10 unplated/lightunplated icons, corner alpha==0, WCAG contrast >= 3.0:1"
 
     def t1_f03_04() -> str:
-        check_kose_asymmetry_and_palette(assets_dir)
-        return "verified Kose upper-right asymmetry and #6D4AE0/#F4F2FB palette"
+        check_beam_drop_geometry_and_palette(assets_dir)
+        return "verified Beam Drop 45° transfer beam geometry and #14161D/#F2F4F8 palette"
 
     def t1_f03_05() -> str:
-        frames = parse_ico_frames(assets_dir / "TotalDrop.ico")
-        return f"verified TotalDrop.ico sizes {sorted(frames.keys())}"
+        check_ico_files(assets_dir)
+        return "verified TotalDrop.ico, TotalDrop-Light.ico (101), and TotalDrop-Dark.ico (102)"
 
     def t2_f03_01() -> str:
         with tempfile.TemporaryDirectory(prefix="td-f03-bitflip-") as tmp:
@@ -413,9 +452,9 @@ def run_all_f03_tests(assets_dir: Path) -> dict[str, dict[str, Any]]:
                 raise AssertionError(f"run B failed: {p_b.stdout}\n{p_b.stderr}")
             hashes_a = _sha256_tree(tmp_a)
             hashes_b = _sha256_tree(tmp_b)
-            if hashes_a != hashes_b or len(hashes_a) != 46:
+            if hashes_a != hashes_b or len(hashes_a) != 48:
                 raise AssertionError(f"non-deterministic asset generation: {len(hashes_a)} vs {len(hashes_b)}")
-        return "46/46 files identical SHA-256 across 1.1s wall-clock boundary"
+        return "48/48 files identical SHA-256 across 1.1s wall-clock boundary"
 
     def t2_f03_04() -> str:
         check_16x16_coverage(assets_dir)
@@ -423,7 +462,7 @@ def run_all_f03_tests(assets_dir: Path) -> dict[str, dict[str, Any]]:
 
     def t2_f03_05() -> str:
         # Clean check must pass first.
-        check_kose_asymmetry_and_palette(assets_dir)
+        check_beam_drop_geometry_and_palette(assets_dir)
         with tempfile.TemporaryDirectory(prefix="td-f03-mirror-") as tmp:
             tmp_root = Path(tmp)
             for tag, fname in (
@@ -481,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"verify_assets_kose OK: {args.out_dir}")
+    print(f"verify_assets_kose OK (ADR 0030 Beam Drop): {args.out_dir}")
     return 0
 
 

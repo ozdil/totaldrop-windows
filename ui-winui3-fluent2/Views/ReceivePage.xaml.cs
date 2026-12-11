@@ -624,11 +624,14 @@ public sealed partial class ReceivePage : Page
     {
         if (_koseAnimating)
         {
-            ReceiveKoseStoryboard.Stop();
+            ReceiveBeamPulseStoryboard.Stop();
             _koseAnimating = false;
         }
 
-        ReceiveKoseRotate.Angle = 0;
+        ReceiveBeamUpperTranslate.X = 0;
+        ReceiveBeamUpperTranslate.Y = 0;
+        ReceiveBeamLowerTranslate.X = 0;
+        ReceiveBeamLowerTranslate.Y = 0;
     }
 
     public void RefreshKoseAnimation()
@@ -636,7 +639,7 @@ public sealed partial class ReceivePage : Page
         bool shouldAnimate = ViewModel.Phase == ReceivePhase.Connecting && _uiSettings.AnimationsEnabled;
         if (shouldAnimate && !_koseAnimating)
         {
-            ReceiveKoseStoryboard.Begin();
+            ReceiveBeamPulseStoryboard.Begin();
             _koseAnimating = true;
         }
         else if (!shouldAnimate)

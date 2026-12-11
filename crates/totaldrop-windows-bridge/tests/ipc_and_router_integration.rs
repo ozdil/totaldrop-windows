@@ -452,28 +452,28 @@ fn ndjson_bridge_snapshots_regional_483_progress_and_kose_mark_animation_gating(
     );
 
     // Disabling Windows UISettings.AnimationsEnabled mid-transfer immediately
-    // stops Kose mark rotation while preserving Transferring state.
+    // stops Beam Pulse motion while preserving Transferring state.
     let reduced_motion_mark = router.set_animations_enabled(false);
     assert!(!router.animations_enabled());
     assert_eq!(
         reduced_motion_mark,
         WinUiBridgeMessage::MarkAnimationState {
             animate: false,
-            hex_light: "#6D4AE0".to_owned(),
-            hex_dark: "#A68BFF".to_owned(),
-            cycle_ms: 3200,
+            hex_light: "#14161D".to_owned(),
+            hex_dark: "#F2F4F8".to_owned(),
+            cycle_ms: 2400,
         }
     );
 
-    // Re-enabling Windows animations while still Transferring resumes rotation.
+    // Re-enabling Windows animations while still Transferring resumes Beam Pulse.
     let resumed_motion_mark = router.set_animations_enabled(true);
     assert_eq!(
         resumed_motion_mark,
         WinUiBridgeMessage::MarkAnimationState {
             animate: true,
-            hex_light: "#6D4AE0".to_owned(),
-            hex_dark: "#A68BFF".to_owned(),
-            cycle_ms: 3200,
+            hex_light: "#14161D".to_owned(),
+            hex_dark: "#F2F4F8".to_owned(),
+            cycle_ms: 2400,
         }
     );
 

@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="..\AssemblyInfo.cs" Link="App\AssemblyInfo.cs" />
     <Compile Include="..\Interop\NativeBridge.cs" Link="App\Interop\NativeBridge.cs" />
+    <Compile Include="..\Interop\WindowsSendToService.cs" Link="App\Interop\WindowsSendToService.cs" />
     <Compile Include="..\Interop\WindowsShellReveal.cs" Link="App\Interop\WindowsShellReveal.cs" />
     <Compile Include="..\Interop\WindowsTaskbar.cs" Link="App\Interop\WindowsTaskbar.cs" />
     <Compile Include="..\Services\SettingsStore.cs" Link="App\Services\SettingsStore.cs" />

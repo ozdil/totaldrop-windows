@@ -28,8 +28,15 @@ pub const CLSID_TOTALDROP_EXPLORER_COMMAND_STR: &str = "8F6E3D72-4B9A-4E1C-9D3A-
 pub const CLSID_TOTALDROP_EXPLORER_COMMAND_U128: u128 = 0x8f6e_3d72_4b9a_4e1c_9d3a_7c2f_5a81_e4b0;
 
 /// Win32 `RT_GROUP_ICON` resource ID embedded into `totaldrop_explorer_ext.dll`
-/// by `resources/explorer_ext.rc` (`<dll>,-101`).
-pub const ICON_RESOURCE_ID: i32 = 101;
+/// by `resources/explorer_ext.rc` for Light theme (`<dll>,-101`).
+pub const ICON_RESOURCE_ID_LIGHT: i32 = 101;
+
+/// Win32 `RT_GROUP_ICON` resource ID embedded into `totaldrop_explorer_ext.dll`
+/// by `resources/explorer_ext.rc` for Dark theme (`<dll>,-102`).
+pub const ICON_RESOURCE_ID_DARK: i32 = 102;
+
+/// Default Win32 `RT_GROUP_ICON` resource ID (`101`, Light theme).
+pub const ICON_RESOURCE_ID: i32 = ICON_RESOURCE_ID_LIGHT;
 
 /// Maximum number of selected Explorer items accepted in a single invocation
 /// (`10,000`, matching [`MAX_SELECTION_ITEMS`]).
@@ -59,10 +66,27 @@ pub const fn hresult_from_win32(win32: u32) -> i32 {
 }
 
 /// Formats the Windows `IExplorerCommand::GetIcon` resource specifier
+/// with an explicit icon resource ID (`"<module_path>,-<id>"`).
+#[must_use]
+pub fn format_icon_resource_spec_for_id(module_path: &str, resource_id: i32) -> String {
+    format!("{module_path},-{resource_id}")
+}
+
+/// Formats the Windows `IExplorerCommand::GetIcon` resource specifier
 /// (`"<module_path>,-101"`).
 #[must_use]
 pub fn format_icon_resource_spec(module_path: &str) -> String {
-    format!("{module_path},-{ICON_RESOURCE_ID}")
+    format_icon_resource_spec_for_id(module_path, ICON_RESOURCE_ID)
+}
+
+/// Resolves the dual-theme icon resource ID based on Windows 11 registry
+/// `AppsUseLightTheme` value (`1` -> `101`, `0` -> `102`, fallback -> `101`).
+#[must_use]
+pub fn resolve_icon_resource_id(apps_use_light_theme: Option<u32>) -> i32 {
+    match apps_use_light_theme {
+        Some(0) => ICON_RESOURCE_ID_DARK,
+        _ => ICON_RESOURCE_ID_LIGHT,
+    }
 }
 
 /// Resolves the sibling `totaldrop-winui.exe` path residing in the same MSIX
@@ -220,6 +244,12 @@ mod tests {
             0x8f6e_3d72_4b9a_4e1c_9d3a_7c2f_5a81_e4b0
         );
         assert_eq!(ICON_RESOURCE_ID, 101);
+        assert_eq!(ICON_RESOURCE_ID_LIGHT, 101);
+        assert_eq!(ICON_RESOURCE_ID_DARK, 102);
+        assert_eq!(resolve_icon_resource_id(Some(1)), 101);
+        assert_eq!(resolve_icon_resource_id(Some(0)), 102);
+        assert_eq!(resolve_icon_resource_id(None), 101);
+        assert_eq!(resolve_icon_resource_id(Some(2)), 101);
         assert_eq!(MAX_EXPLORER_SELECTION_ITEMS, 10_000);
         assert_eq!(HRESULT_ERROR_BUFFER_OVERFLOW as u32, 0x8007_006F);
         assert_eq!(hresult_from_win32(0), 0);

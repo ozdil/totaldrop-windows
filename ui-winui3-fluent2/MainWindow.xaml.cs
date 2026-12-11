@@ -224,6 +224,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             appWindow.TitleBar.ExtendsContentIntoTitleBar = true;
             appWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         }
+
+        UpdateTitleBarInsets();
     }
 
     private static uint QueryWindowDpi(nint hwnd)
@@ -312,6 +314,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 _lastWindowDpi = dpi;
                 ApplyMinimumWindowSize(sender, sender.Id, dpi / 96.0);
             }
+
+            UpdateTitleBarInsets();
         }
 
         try
@@ -421,30 +425,76 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// Updates the custom title bar padding dynamically from AppWindow.TitleBar insets
+    /// taking DPI scaling and LTR / RTL layout direction into account.
+    /// </summary>
+    private void UpdateTitleBarInsets()
+    {
+        if (_isClosed || _appWindow is null || !AppWindowTitleBar.IsCustomizationSupported())
+        {
+            return;
+        }
+
+        double scale = QueryDpiScale(_hwnd, 1.0);
+        double leftInset = _appWindow.TitleBar.LeftInset / scale;
+        double rightInset = _appWindow.TitleBar.RightInset / scale;
+
+        bool isRtl = RootShellGrid.FlowDirection == FlowDirection.RightToLeft;
+        double leadingPadding = Math.Max(isRtl ? rightInset : leftInset, 16);
+        double trailingPadding = Math.Max(isRtl ? leftInset : rightInset, 16);
+
+        AppTitleBar.Padding = new Thickness(leadingPadding, 0, trailingPadding, 0);
+    }
+
+    /// <summary>
     /// Selects <see cref="MicaBackdrop"/> on Windows 11, falls back to
     /// <see cref="DesktopAcrylicBackdrop"/> when Mica is unavailable, and clears
-    /// translucent backdrops in High Contrast mode so solid system contrast
-    /// surfaces take precedence.
+    /// translucent backdrops when effects are disabled or High Contrast is active
+    /// so solid surfaces take precedence.
     /// </summary>
     private void ConfigureFluentBackdrop()
     {
-        if (_accessibilitySettings.HighContrast)
+        if (_accessibilitySettings.HighContrast || !_uiSettings.AdvancedEffectsEnabled)
         {
             SystemBackdrop = null;
+            ApplySolidFallbackBackground(useSolidFallback: true);
             return;
         }
 
         if (MicaController.IsSupported())
         {
             SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
+            ApplySolidFallbackBackground(useSolidFallback: false);
         }
         else if (DesktopAcrylicController.IsSupported())
         {
             SystemBackdrop = new DesktopAcrylicBackdrop();
+            ApplySolidFallbackBackground(useSolidFallback: false);
         }
         else
         {
             SystemBackdrop = null;
+            ApplySolidFallbackBackground(useSolidFallback: true);
+        }
+    }
+
+    private void ApplySolidFallbackBackground(bool useSolidFallback)
+    {
+        if (!useSolidFallback)
+        {
+            RootShellGrid.Background = new SolidColorBrush(Colors.Transparent);
+            return;
+        }
+
+        if (Application.Current?.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object? solidObj) == true
+            && solidObj is Brush solidBrush)
+        {
+            RootShellGrid.Background = solidBrush;
+        }
+        else if (Application.Current?.Resources.TryGetValue("ApplicationPageBackgroundThemeBrush", out object? pageObj) == true
+                 && pageObj is Brush pageBrush)
+        {
+            RootShellGrid.Background = pageBrush;
         }
     }
 
@@ -480,6 +530,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                     : FlowDirection.LeftToRight;
 
                 ApplySettingsItemLocalization();
+                UpdateTitleBarInsets();
 
                 SendVm.RefreshLocalizedDefaults();
                 ReceiveVm.RefreshLocalizedDefaults();
@@ -488,6 +539,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SendTabTitle)));
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ReceiveTabTitle)));
                 _ = WindowsJumpListService.TryUpdateAsync(bundle);
+                if (_settingsStore.SendToIntegrationEnabled)
+                {
+                    _ = WindowsSendToService.Sync(enabled: true, localizedVerbName: bundle.ExplorerSendWith);
+                }
             }
         }
         catch (DllNotFoundException)
@@ -546,20 +601,40 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         bool shouldAnimate = anyRunning && _uiSettings.AnimationsEnabled;
         if (shouldAnimate && !_brandMarkAnimating)
         {
+            BrandMarkDoneDropletPath.Visibility = Visibility.Collapsed;
             BrandMarkDoneCheckPath.Visibility = Visibility.Collapsed;
-            KoseRotationStoryboard.Begin();
+            BrandMarkUpperPath.Visibility = Visibility.Visible;
+            BrandMarkLowerPath.Visibility = Visibility.Visible;
+            BeamPulseStoryboard.Begin();
             _brandMarkAnimating = true;
         }
         else if (!shouldAnimate)
         {
             if (_brandMarkAnimating)
             {
-                KoseRotationStoryboard.Stop();
+                BeamPulseStoryboard.Stop();
                 _brandMarkAnimating = false;
             }
 
-            BrandMarkRotate.Angle = 0;
-            BrandMarkDoneCheckPath.Visibility = anyDone ? Visibility.Visible : Visibility.Collapsed;
+            BrandMarkUpperTranslate.X = 0;
+            BrandMarkUpperTranslate.Y = 0;
+            BrandMarkLowerTranslate.X = 0;
+            BrandMarkLowerTranslate.Y = 0;
+
+            if (anyDone)
+            {
+                BrandMarkUpperPath.Visibility = Visibility.Collapsed;
+                BrandMarkLowerPath.Visibility = Visibility.Collapsed;
+                BrandMarkDoneDropletPath.Visibility = Visibility.Visible;
+                BrandMarkDoneCheckPath.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                BrandMarkUpperPath.Visibility = Visibility.Visible;
+                BrandMarkLowerPath.Visibility = Visibility.Visible;
+                BrandMarkDoneDropletPath.Visibility = Visibility.Collapsed;
+                BrandMarkDoneCheckPath.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
@@ -793,7 +868,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         if (_brandMarkAnimating)
         {
-            KoseRotationStoryboard.Stop();
+            BeamPulseStoryboard.Stop();
             _brandMarkAnimating = false;
         }
 
@@ -1171,6 +1246,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        WindowTitleText.Opacity = _isWindowActive ? 1.0 : 0.5;
+        UpdateTitleBarInsets();
         if (_isWindowActive)
         {
             _hasUnseenBackgroundFailure = false;
@@ -1237,6 +1314,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                     return;
                 }
 
+                ConfigureFluentBackdrop();
                 SyncRouterAnimationsEnabled();
                 RefreshBrandMarkVisual();
                 NotifyActivePageKoseAnimation();
@@ -1323,10 +1401,12 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             : Color.FromArgb(0x99, 0x00, 0x00, 0x00);
         titleBar.ButtonHoverForegroundColor = fg;
         titleBar.ButtonHoverBackgroundColor = isDark
-            ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0x18, 0x00, 0x00, 0x00);
-        titleBar.ButtonPressedForegroundColor = Colors.White;
-        titleBar.ButtonPressedBackgroundColor = _uiSettings.GetColorValue(UIColorType.Accent);
+            ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x0B, 0x00, 0x00, 0x00);
+        titleBar.ButtonPressedForegroundColor = fg;
+        titleBar.ButtonPressedBackgroundColor = isDark
+            ? Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)
+            : Color.FromArgb(0x14, 0x00, 0x00, 0x00);
     }
 
     private void NavigateContentFrame(Type pageType, object parameter)

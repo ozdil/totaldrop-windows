@@ -45,6 +45,7 @@ public sealed partial class SettingsStore
     private readonly string _directoryPath;
     private BridgeNetworkConfigDto _current;
     private WindowBounds? _windowBounds;
+    private bool _sendToIntegrationEnabled;
     private bool _staleTempCleanupDone;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -107,6 +108,17 @@ public sealed partial class SettingsStore
         }
     }
 
+    public bool SendToIntegrationEnabled
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sendToIntegrationEnabled;
+            }
+        }
+    }
+
     public bool CanResetServer =>
         !string.Equals(Current.RendezvousServer, DefaultRendezvousServer, StringComparison.Ordinal);
 
@@ -163,6 +175,7 @@ public sealed partial class SettingsStore
         if (!File.Exists(SettingsPath))
         {
             _windowBounds = null;
+            _sendToIntegrationEnabled = false;
             return defaults;
         }
 
@@ -172,6 +185,7 @@ public sealed partial class SettingsStore
                 || IsSymlinkOrReparsePoint(SettingsPath))
             {
                 _windowBounds = null;
+                _sendToIntegrationEnabled = false;
                 return defaults;
             }
 
@@ -179,16 +193,19 @@ public sealed partial class SettingsStore
             if (bytes is null || bytes.Length == 0)
             {
                 _windowBounds = null;
+                _sendToIntegrationEnabled = false;
                 return defaults;
             }
 
             if (!TryParseSettingsDocument(bytes, out AppSettingsFileDto? parsed) || parsed is null)
             {
                 _windowBounds = null;
+                _sendToIntegrationEnabled = false;
                 return defaults;
             }
 
             _windowBounds = null;
+            _sendToIntegrationEnabled = parsed.SendToIntegrationEnabled ?? false;
             if (parsed.WindowX.HasValue
                 && parsed.WindowY.HasValue
                 && parsed.WindowWidth.HasValue
@@ -298,7 +315,8 @@ public sealed partial class SettingsStore
                 WindowX: ReadOptionalInt32(root, "window_x"),
                 WindowY: ReadOptionalInt32(root, "window_y"),
                 WindowWidth: ReadOptionalInt32(root, "window_width"),
-                WindowHeight: ReadOptionalInt32(root, "window_height"));
+                WindowHeight: ReadOptionalInt32(root, "window_height"),
+                SendToIntegrationEnabled: ReadOptionalBool(root, "send_to_integration_enabled"));
             return true;
         }
         catch (JsonException)
@@ -434,7 +452,18 @@ public sealed partial class SettingsStore
         }
     }
 
-    private bool TrySaveAtomicLocked(BridgeNetworkConfigDto config, WindowBounds? windowBounds)
+    public bool TrySetSendToIntegrationEnabled(bool enabled)
+    {
+        lock (_sync)
+        {
+            return TrySaveAtomicLocked(_current, _windowBounds, enabled);
+        }
+    }
+
+    private bool TrySaveAtomicLocked(
+        BridgeNetworkConfigDto config,
+        WindowBounds? windowBounds,
+        bool? sendToIntegrationEnabled = null)
     {
         string tempPath = Path.Combine(_directoryPath, $"settings.{Guid.NewGuid():N}.tmp");
         try
@@ -460,7 +489,8 @@ public sealed partial class SettingsStore
                 WindowX: windowBounds?.X,
                 WindowY: windowBounds?.Y,
                 WindowWidth: windowBounds?.Width,
-                WindowHeight: windowBounds?.Height);
+                WindowHeight: windowBounds?.Height,
+                SendToIntegrationEnabled: sendToIntegrationEnabled ?? _sendToIntegrationEnabled);
 
             string json = JsonSerializer.Serialize(
                 fileDto,
@@ -489,6 +519,7 @@ public sealed partial class SettingsStore
             MoveWithSharingRetry(tempPath, SettingsPath);
             _current = config;
             _windowBounds = windowBounds;
+            _sendToIntegrationEnabled = sendToIntegrationEnabled ?? _sendToIntegrationEnabled;
             TryCleanupStaleTempFilesOnce();
             return true;
         }

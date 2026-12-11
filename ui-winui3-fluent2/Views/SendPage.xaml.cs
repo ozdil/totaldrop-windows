@@ -587,11 +587,14 @@ public sealed partial class SendPage : Page
     {
         if (_koseAnimating)
         {
-            SendKoseStoryboard.Stop();
+            SendBeamPulseStoryboard.Stop();
             _koseAnimating = false;
         }
 
-        SendKoseRotate.Angle = 0;
+        SendBeamUpperTranslate.X = 0;
+        SendBeamUpperTranslate.Y = 0;
+        SendBeamLowerTranslate.X = 0;
+        SendBeamLowerTranslate.Y = 0;
     }
 
     public void RefreshKoseAnimation()
@@ -599,7 +602,7 @@ public sealed partial class SendPage : Page
         bool shouldAnimate = ViewModel.IsTransferRunning && _uiSettings.AnimationsEnabled;
         if (shouldAnimate && !_koseAnimating)
         {
-            SendKoseStoryboard.Begin();
+            SendBeamPulseStoryboard.Begin();
             _koseAnimating = true;
         }
         else if (!shouldAnimate)

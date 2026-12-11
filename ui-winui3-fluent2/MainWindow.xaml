@@ -21,35 +21,70 @@
         AutomationProperties.LandmarkType="Main"
         AutomationProperties.Name="TotalDrop">
         <Grid.Resources>
-            <Storyboard x:Name="KoseRotationStoryboard" RepeatBehavior="Forever">
+            <Storyboard x:Name="BeamPulseStoryboard" RepeatBehavior="Forever">
                 <DoubleAnimationUsingKeyFrames
-                    Storyboard.TargetName="BrandMarkRotate"
-                    Storyboard.TargetProperty="Angle"
-                    Duration="0:0:3.2">
-                    <SplineDoubleKeyFrame KeyTime="0:0:0.6" Value="90">
+                    Storyboard.TargetName="BrandMarkUpperTranslate"
+                    Storyboard.TargetProperty="X"
+                    Duration="0:0:2.4">
+                    <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="-2">
                         <SplineDoubleKeyFrame.KeySpline>
                             <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                         </SplineDoubleKeyFrame.KeySpline>
                     </SplineDoubleKeyFrame>
-                    <LinearDoubleKeyFrame KeyTime="0:0:0.8" Value="90" />
-                    <SplineDoubleKeyFrame KeyTime="0:0:1.4" Value="180">
+                    <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
                         <SplineDoubleKeyFrame.KeySpline>
                             <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                         </SplineDoubleKeyFrame.KeySpline>
                     </SplineDoubleKeyFrame>
-                    <LinearDoubleKeyFrame KeyTime="0:0:1.6" Value="180" />
-                    <SplineDoubleKeyFrame KeyTime="0:0:2.2" Value="270">
+                    <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+                </DoubleAnimationUsingKeyFrames>
+                <DoubleAnimationUsingKeyFrames
+                    Storyboard.TargetName="BrandMarkUpperTranslate"
+                    Storyboard.TargetProperty="Y"
+                    Duration="0:0:2.4">
+                    <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="-2">
                         <SplineDoubleKeyFrame.KeySpline>
                             <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                         </SplineDoubleKeyFrame.KeySpline>
                     </SplineDoubleKeyFrame>
-                    <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="270" />
-                    <SplineDoubleKeyFrame KeyTime="0:0:3.0" Value="360">
+                    <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
                         <SplineDoubleKeyFrame.KeySpline>
                             <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                         </SplineDoubleKeyFrame.KeySpline>
                     </SplineDoubleKeyFrame>
-                    <LinearDoubleKeyFrame KeyTime="0:0:3.2" Value="360" />
+                    <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+                </DoubleAnimationUsingKeyFrames>
+                <DoubleAnimationUsingKeyFrames
+                    Storyboard.TargetName="BrandMarkLowerTranslate"
+                    Storyboard.TargetProperty="X"
+                    Duration="0:0:2.4">
+                    <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="2">
+                        <SplineDoubleKeyFrame.KeySpline>
+                            <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                        </SplineDoubleKeyFrame.KeySpline>
+                    </SplineDoubleKeyFrame>
+                    <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
+                        <SplineDoubleKeyFrame.KeySpline>
+                            <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                        </SplineDoubleKeyFrame.KeySpline>
+                    </SplineDoubleKeyFrame>
+                    <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+                </DoubleAnimationUsingKeyFrames>
+                <DoubleAnimationUsingKeyFrames
+                    Storyboard.TargetName="BrandMarkLowerTranslate"
+                    Storyboard.TargetProperty="Y"
+                    Duration="0:0:2.4">
+                    <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="2">
+                        <SplineDoubleKeyFrame.KeySpline>
+                            <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                        </SplineDoubleKeyFrame.KeySpline>
+                    </SplineDoubleKeyFrame>
+                    <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
+                        <SplineDoubleKeyFrame.KeySpline>
+                            <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                        </SplineDoubleKeyFrame.KeySpline>
+                    </SplineDoubleKeyFrame>
+                    <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
                 </DoubleAnimationUsingKeyFrames>
             </Storyboard>
         </Grid.Resources>
@@ -62,13 +97,12 @@
         <Grid
             x:Name="AppTitleBar"
             Grid.Row="0"
-            Padding="16,0,148,0"
             Background="Transparent">
             <StackPanel
                 Orientation="Horizontal"
                 Spacing="12"
                 VerticalAlignment="Center">
-                <!-- TotalDrop Kose Mark: explicitly LeftToRight so RTL layouts never mirror the upper-right corner (docs/tasarim.md) -->
+                <!-- TotalDrop Beam Drop Mark: explicitly LeftToRight so RTL layouts never mirror the mark (docs/tasarim.md, ADR 0030) -->
                 <Viewbox
                     Width="20"
                     Height="20"
@@ -76,20 +110,35 @@
                     AutomationProperties.AccessibilityView="Raw">
                     <Canvas Width="112" Height="112">
                         <Path
-                            x:Name="BrandMarkPath"
-                            Data="M55 15H97V57A42 42 0 1 1 55 15Z"
+                            x:Name="BrandMarkUpperPath"
+                            Data="M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75Z"
                             Fill="{ThemeResource TotalDropMarkBrush}">
                             <Path.RenderTransform>
-                                <RotateTransform
-                                    x:Name="BrandMarkRotate"
-                                    CenterX="55"
-                                    CenterY="57"
-                                    Angle="0" />
+                                <TranslateTransform
+                                    x:Name="BrandMarkUpperTranslate"
+                                    X="0"
+                                    Y="0" />
                             </Path.RenderTransform>
                         </Path>
                         <Path
+                            x:Name="BrandMarkLowerPath"
+                            Data="M83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z"
+                            Fill="{ThemeResource TotalDropMarkBrush}">
+                            <Path.RenderTransform>
+                                <TranslateTransform
+                                    x:Name="BrandMarkLowerTranslate"
+                                    X="0"
+                                    Y="0" />
+                            </Path.RenderTransform>
+                        </Path>
+                        <Path
+                            x:Name="BrandMarkDoneDropletPath"
+                            Data="M56.00 13.00L80.75 37.75A35.00 35.00 0 1 1 31.25 37.75Z"
+                            Fill="{ThemeResource TotalDropMarkBrush}"
+                            Visibility="Collapsed" />
+                        <Path
                             x:Name="BrandMarkDoneCheckPath"
-                            Data="M37 58 L50 71 L74 45"
+                            Data="M41 63L52 74L72 52"
                             Stroke="{ThemeResource TotalDropMarkOnBrush}"
                             StrokeThickness="9"
                             StrokeStartLineCap="Round"
@@ -126,7 +175,7 @@
                     Content="{x:Bind SendTabTitle, Mode=OneWay}"
                     AutomationProperties.Name="{x:Bind SendTabTitle, Mode=OneWay}">
                     <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Upload" />
+                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE898;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
@@ -136,7 +185,7 @@
                     Content="{x:Bind ReceiveTabTitle, Mode=OneWay}"
                     AutomationProperties.Name="{x:Bind ReceiveTabTitle, Mode=OneWay}">
                     <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Download" />
+                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE896;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>

@@ -4954,9 +4954,9 @@ fn t1_f15_05_curated_100_case_seed_corpus_round_trip() -> TestResult {
         let msgs = vec![
             WinUiBridgeMessage::MarkAnimationState {
                 animate: i % 2 == 0,
-                hex_light: "#6D4AE0".to_owned(),
-                hex_dark: "#A68BFF".to_owned(),
-                cycle_ms: 3200,
+                hex_light: "#14161D".to_owned(),
+                hex_dark: "#F2F4F8".to_owned(),
+                cycle_ms: 2400,
             },
             WinUiBridgeMessage::RouteDecision(RouterDecision::RejectBusy {
                 localized_banner: format!("busy notice #{i}"),
@@ -5163,9 +5163,9 @@ fn t2_f15_05_ndjson_stream_adversarial_nesting_and_recovery() -> TestResult {
     // CRLF/LF mix with valid messages decodes cleanly after prior errors
     let m1 = WinUiBridgeMessage::MarkAnimationState {
         animate: true,
-        hex_light: "#6D4AE0".to_owned(),
-        hex_dark: "#A68BFF".to_owned(),
-        cycle_ms: 3200,
+        hex_light: "#14161D".to_owned(),
+        hex_dark: "#F2F4F8".to_owned(),
+        cycle_ms: 2400,
     };
     let m2 = WinUiBridgeMessage::RouteDecision(RouterDecision::RejectBusy {
         localized_banner: "Transfer in progress".to_owned(),

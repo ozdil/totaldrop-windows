@@ -83,6 +83,12 @@
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Harden Native AOT executable with Control Flow Guard and DLL search order pinning -->
+  <ItemGroup>
+    <LinkerArg Include="/GUARD:CF" />
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+
   <!-- Deterministically emit CET_COMPAT (Debug Directory Type=20, bit 0x0001) on x64 Native AOT link -->
   <ItemGroup Condition="'$(Platform)' == 'x64'">
     <LinkerArg Include="/CETCOMPAT" />

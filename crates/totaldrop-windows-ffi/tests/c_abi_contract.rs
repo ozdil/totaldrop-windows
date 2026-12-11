@@ -1412,21 +1412,21 @@ fn router_lifecycle_chunked_framing_locale_animations_and_ndjson_drain() -> Test
             .get("data")
             .and_then(|d| d.get("hex_light"))
             .and_then(Value::as_str),
-        Some("#6D4AE0")
+        Some("#14161D")
     );
     assert_eq!(
         anim_on
             .get("data")
             .and_then(|d| d.get("hex_dark"))
             .and_then(Value::as_str),
-        Some("#A68BFF")
+        Some("#F2F4F8")
     );
     assert_eq!(
         anim_on
             .get("data")
             .and_then(|d| d.get("cycle_ms"))
             .and_then(Value::as_u64),
-        Some(3200)
+        Some(2400)
     );
 
     let anim_off = decode_and_free(totaldrop_win_router_set_animations_json(h1, 0))?;
