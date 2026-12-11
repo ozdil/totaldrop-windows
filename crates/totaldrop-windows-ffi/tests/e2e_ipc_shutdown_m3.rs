@@ -568,13 +568,13 @@ fn t1_f17_01_router_lifecycle_explorer_locale_animations_drain() -> TestResult {
     assert_eq!(adata.get("animate").and_then(Value::as_bool), Some(false));
     assert_eq!(
         adata.get("hex_light").and_then(Value::as_str),
-        Some("#6D4AE0")
+        Some("#14161D")
     );
     assert_eq!(
         adata.get("hex_dark").and_then(Value::as_str),
-        Some("#A68BFF")
+        Some("#F2F4F8")
     );
-    assert_eq!(adata.get("cycle_ms").and_then(Value::as_u64), Some(3200));
+    assert_eq!(adata.get("cycle_ms").and_then(Value::as_u64), Some(2400));
 
     let drained = router_drain_messages(router.id())?;
     let kinds: Vec<&str> = drained

@@ -22,8 +22,8 @@
                 Visibility="{x:Bind ViewModel.DraftBannerVisibility, Mode=OneWay}"
                 Padding="16"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1">
                 <TextBlock
                     Text="{x:Bind ViewModel.Strings.DraftTranslation, Mode=OneWay}"
@@ -37,8 +37,8 @@
             <Border
                 Padding="20"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 AutomationProperties.LandmarkType="Custom"
                 AutomationProperties.LocalizedLandmarkType="{x:Bind ViewModel.Strings.SettingsServer, Mode=OneWay}"
@@ -113,8 +113,8 @@
             <Border
                 Padding="20"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 AutomationProperties.LandmarkType="Custom"
                 AutomationProperties.LocalizedLandmarkType="{x:Bind ViewModel.Strings.SettingsPrivacy, Mode=OneWay}"
@@ -150,12 +150,48 @@
                 </StackPanel>
             </Border>
 
+            <!-- File Explorer Send To Integration Card -->
+            <Border
+                Padding="20"
+                CornerRadius="8"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                AutomationProperties.LandmarkType="Custom"
+                AutomationProperties.LocalizedLandmarkType="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
+                AutomationProperties.Name="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}">
+                <StackPanel Spacing="12">
+                    <TextBlock
+                        Text="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
+                        Style="{StaticResource SubtitleTextBlockStyle}"
+                        TextWrapping="Wrap"
+                        IsTextScaleFactorEnabled="True"
+                        AutomationProperties.HeadingLevel="Level2" />
+
+                    <TextBlock
+                        Text="{x:Bind ViewModel.Strings.AppTagline, Mode=OneWay}"
+                        Style="{StaticResource BodyTextBlockStyle}"
+                        TextWrapping="Wrap"
+                        IsTextScaleFactorEnabled="True" />
+
+                    <ToggleSwitch
+                        x:Name="SendToIntegrationToggle"
+                        Header="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
+                        OffContent=""
+                        OnContent=""
+                        IsOn="{x:Bind ViewModel.SendToIntegrationEnabled, Mode=OneWay}"
+                        Toggled="OnSendToIntegrationToggled"
+                        AutomationProperties.Name="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
+                        AutomationProperties.HelpText="{x:Bind ViewModel.Strings.AppTagline, Mode=OneWay}" />
+                </StackPanel>
+            </Border>
+
             <!-- About Card -->
             <Border
                 Padding="20"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 AutomationProperties.LandmarkType="Custom"
                 AutomationProperties.LocalizedLandmarkType="{x:Bind ViewModel.Strings.SettingsAbout, Mode=OneWay}"

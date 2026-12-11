@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles `resources/explorer_ext.rc` (embedding `TotalDrop.ico` as Win32
-//! icon resource ID `101`) into `totaldrop_explorer_ext.dll` when targeting
-//! Windows (`CARGO_CFG_TARGET_OS == "windows"`).
+//! Compiles `resources/explorer_ext.rc` (embedding `TotalDrop-Light.ico` as
+//! Win32 icon resource ID `101` and `TotalDrop-Dark.ico` as ID `102`) into
+//! `totaldrop_explorer_ext.dll` when targeting Windows
+//! (`CARGO_CFG_TARGET_OS == "windows"`).
 
 use std::env;
 use std::fs;
@@ -12,7 +13,8 @@ use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=resources/explorer_ext.rc");
-    println!("cargo::rerun-if-changed=../../ui-winui3-fluent2/Assets/TotalDrop.ico");
+    println!("cargo::rerun-if-changed=../../ui-winui3-fluent2/Assets/TotalDrop-Light.ico");
+    println!("cargo::rerun-if-changed=../../ui-winui3-fluent2/Assets/TotalDrop-Dark.ico");
     println!("cargo::rerun-if-env-changed=WindowsSdkDir");
     println!("cargo::rerun-if-env-changed=WindowsSDKVersion");
     println!("cargo::rerun-if-env-changed=NUGET_PACKAGES");
@@ -44,11 +46,19 @@ fn main() -> ExitCode {
         .join("..")
         .join("ui-winui3-fluent2")
         .join("Assets");
-    let icon_path = assets_dir.join("TotalDrop.ico");
-    if !icon_path.is_file() {
+    let icon_light_path = assets_dir.join("TotalDrop-Light.ico");
+    if !icon_light_path.is_file() {
         println!(
-            "cargo::error=Missing TotalDrop.ico required for icon resource 101 at {}",
-            icon_path.display()
+            "cargo::error=Missing TotalDrop-Light.ico required for icon resource 101 at {}",
+            icon_light_path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let icon_dark_path = assets_dir.join("TotalDrop-Dark.ico");
+    if !icon_dark_path.is_file() {
+        println!(
+            "cargo::error=Missing TotalDrop-Dark.ico required for icon resource 102 at {}",
+            icon_dark_path.display()
         );
         return ExitCode::FAILURE;
     }

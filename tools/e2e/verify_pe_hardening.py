@@ -29,6 +29,7 @@ IMAGE_NT_OPTIONAL_HDR64_MAGIC = 0x020B
 IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA = 0x0020
 IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE = 0x0040
 IMAGE_DLLCHARACTERISTICS_NX_COMPAT = 0x0100
+IMAGE_DLLCHARACTERISTICS_GUARD_CF = 0x4000
 
 IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS = 20
 IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT = 0x0001
@@ -82,6 +83,7 @@ EXPLORER_EXT_EXPORTS: tuple[str, ...] = (
     "DllCanUnloadNow",
 )
 
+EXPLORER_ICON_RESOURCE_IDS: tuple[int, ...] = (101, 102)
 EXPLORER_ICON_RESOURCE_ID = 101
 
 FORBIDDEN_CRT_PREFIXES: tuple[str, ...] = (
@@ -345,6 +347,7 @@ def _check_common_hardening(pe: dict[str, Any], arch: str, expect_dll: bool, req
         (IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA, "HIGHENTROPYVA"),
         (IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE, "DYNAMICBASE"),
         (IMAGE_DLLCHARACTERISTICS_NX_COMPAT, "NXCOMPAT"),
+        (IMAGE_DLLCHARACTERISTICS_GUARD_CF, "GUARD_CF"),
     ):
         if (dll_chars & bit) == 0:
             raise ValueError(f"{label}: missing DllCharacteristics flag {flag_name}")
@@ -433,11 +436,13 @@ def verify_unpacked_dir(unpacked: Path, arch: str, milestone: str) -> dict[str, 
             )
         if RT_GROUP_ICON not in ext_pe["resources"] or not ext_pe["resources"][RT_GROUP_ICON]:
             raise ValueError("totaldrop_explorer_ext.dll: missing RT_GROUP_ICON (14) resource")
-        if EXPLORER_ICON_RESOURCE_ID not in ext_pe["resource_ids"].get(RT_GROUP_ICON, set()):
-            raise ValueError(
-                f"totaldrop_explorer_ext.dll: missing RT_GROUP_ICON integer resource ID {EXPLORER_ICON_RESOURCE_ID} "
-                f"(found={sorted(ext_pe['resource_ids'].get(RT_GROUP_ICON, set()))})"
-            )
+        ext_icon_ids = ext_pe["resource_ids"].get(RT_GROUP_ICON, set())
+        for required_icon_id in EXPLORER_ICON_RESOURCE_IDS:
+            if required_icon_id not in ext_icon_ids:
+                raise ValueError(
+                    f"totaldrop_explorer_ext.dll: missing RT_GROUP_ICON integer resource ID {required_icon_id} "
+                    f"(found={sorted(ext_icon_ids)})"
+                )
         if RT_ICON not in ext_pe["resources"] or not ext_pe["resources"][RT_ICON]:
             raise ValueError("totaldrop_explorer_ext.dll: missing RT_ICON (3) resource")
         result["explorer_ext"] = ext_pe
@@ -585,6 +590,18 @@ def run_self_test_mutations(unpacked: Path, arch: str, milestone: str) -> None:
             dll.write_bytes(bytes(raw))
             expect_fail(d_nx, f"T2-F05-03d/{dll_name}(NXCOMPAT/HIGHENTROPYVA)", "HIGHENTROPYVA")
 
+            # (e): clear GUARD_CF in DllCharacteristics (0x4000)
+            d_cfg = root / f"no-cfg-{dll_name}"
+            shutil.copytree(unpacked, d_cfg)
+            dll = d_cfg / dll_name
+            pe = parse_pe32_plus(dll)
+            dc_off = pe["dll_chars_off"]
+            raw = bytearray(dll.read_bytes())
+            val = struct.unpack_from("<H", raw, dc_off)[0] & ~IMAGE_DLLCHARACTERISTICS_GUARD_CF
+            struct.pack_into("<H", raw, dc_off, val)
+            dll.write_bytes(bytes(raw))
+            expect_fail(d_cfg, f"T2-F05-03e/{dll_name}(GUARD_CF)", "GUARD_CF")
+
 
 def _build_synthetic_pe32_plus(
     *,
@@ -595,9 +612,19 @@ def _build_synthetic_pe32_plus(
     include_icons: bool,
     include_load_config: bool,
     include_cet: bool,
-    icon_group_id: int = EXPLORER_ICON_RESOURCE_ID,
+    icon_group_ids: tuple[int, ...] | list[int] | None = None,
+    icon_group_id: int | None = None,
 ) -> bytes:
     """Build a genuine minimal PE32+ binary for parser self-testing on Linux."""
+    if icon_group_ids is not None:
+        ids = tuple(icon_group_ids)
+    elif icon_group_id is not None:
+        if icon_group_id == EXPLORER_ICON_RESOURCE_ID:
+            ids = EXPLORER_ICON_RESOURCE_IDS
+        else:
+            ids = (icon_group_id,)
+    else:
+        ids = (1,)
     sec_rva = 0x1000
     sec_raw = 0x0400
     rdata = bytearray()
@@ -639,40 +666,52 @@ def _build_synthetic_pe32_plus(
         imp_rva = sec_rva + imp_rel
         imp_size = 20 * (len(imports) + 1)
 
-    # 3. Resource Directory (3 levels: Type -> ID 1 -> Lang 1033 -> DataEntry)
+    # 3. Resource Directory (3 levels: Type -> ID -> Lang 1033 -> DataEntry)
     rsrc_rva, rsrc_size = 0, 0
     if include_icons:
         rsrc_start = alloc(0, 4)
         # Level 0 dir: 16 header + 2 entries (RT_ICON=3, RT_GROUP_ICON=14) = 32 bytes
         l0 = alloc(16 + 2 * 8, 4) - rsrc_start
-        # Level 1 dirs (1 entry each): 24 bytes each
+
+        # RT_ICON level 1 dir (1 entry: ID 1)
         l1_icon = alloc(16 + 8, 4) - rsrc_start
-        l1_grp = alloc(16 + 8, 4) - rsrc_start
-        # Level 2 dirs (1 entry each): 24 bytes each
         l2_icon = alloc(16 + 8, 4) - rsrc_start
-        l2_grp = alloc(16 + 8, 4) - rsrc_start
-        # Leaf DataEntries (16 bytes each)
         leaf_icon = alloc(16, 4) - rsrc_start
-        leaf_grp = alloc(16, 4) - rsrc_start
-        # Dummy icon payload bytes
         pay_icon_rel = alloc(16, 4)
-        pay_grp_rel = alloc(16, 4)
         rdata[pay_icon_rel : pay_icon_rel + 4] = b"\x89PNG"
+
+        # RT_GROUP_ICON level 1 dir (len(ids) entries)
+        num_grps = len(ids)
+        l1_grp = alloc(16 + num_grps * 8, 4) - rsrc_start
+        grp_levels: list[tuple[int, int]] = []
+        pay_grp_rel = alloc(16, 4)
         rdata[pay_grp_rel : pay_grp_rel + 6] = struct.pack("<HHH", 0, 1, 1)
 
+        for _ in range(num_grps):
+            l2_g = alloc(16 + 8, 4) - rsrc_start
+            leaf_g = alloc(16, 4) - rsrc_start
+            grp_levels.append((l2_g, leaf_g))
+
+        # Root level 0 directory
         struct.pack_into("<IIHHHH", rdata, rsrc_start + l0, 0, 0, 0, 0, 0, 2)
         struct.pack_into("<II", rdata, rsrc_start + l0 + 16, RT_ICON, 0x8000_0000 | l1_icon)
         struct.pack_into("<II", rdata, rsrc_start + l0 + 24, RT_GROUP_ICON, 0x8000_0000 | l1_grp)
 
-        for l1, l2, leaf, pay_rel, rid in (
-            (l1_icon, l2_icon, leaf_icon, pay_icon_rel, 1),
-            (l1_grp, l2_grp, leaf_grp, pay_grp_rel, icon_group_id),
-        ):
-            struct.pack_into("<IIHHHH", rdata, rsrc_start + l1, 0, 0, 0, 0, 0, 1)
-            struct.pack_into("<II", rdata, rsrc_start + l1 + 16, rid, 0x8000_0000 | l2)
-            struct.pack_into("<IIHHHH", rdata, rsrc_start + l2, 0, 0, 0, 0, 0, 1)
-            struct.pack_into("<II", rdata, rsrc_start + l2 + 16, 0x0409, leaf)
-            struct.pack_into("<IIII", rdata, rsrc_start + leaf, sec_rva + pay_rel, 16, 0, 0)
+        # RT_ICON subdirectories
+        struct.pack_into("<IIHHHH", rdata, rsrc_start + l1_icon, 0, 0, 0, 0, 0, 1)
+        struct.pack_into("<II", rdata, rsrc_start + l1_icon + 16, 1, 0x8000_0000 | l2_icon)
+        struct.pack_into("<IIHHHH", rdata, rsrc_start + l2_icon, 0, 0, 0, 0, 0, 1)
+        struct.pack_into("<II", rdata, rsrc_start + l2_icon + 16, 0x0409, leaf_icon)
+        struct.pack_into("<IIII", rdata, rsrc_start + leaf_icon, sec_rva + pay_icon_rel, 16, 0, 0)
+
+        # RT_GROUP_ICON subdirectories
+        struct.pack_into("<IIHHHH", rdata, rsrc_start + l1_grp, 0, 0, 0, 0, 0, num_grps)
+        for idx, gid in enumerate(ids):
+            l2_g, leaf_g = grp_levels[idx]
+            struct.pack_into("<II", rdata, rsrc_start + l1_grp + 16 + idx * 8, gid, 0x8000_0000 | l2_g)
+            struct.pack_into("<IIHHHH", rdata, rsrc_start + l2_g, 0, 0, 0, 0, 0, 1)
+            struct.pack_into("<II", rdata, rsrc_start + l2_g + 16, 0x0409, leaf_g)
+            struct.pack_into("<IIII", rdata, rsrc_start + leaf_g, sec_rva + pay_grp_rel, 16, 0, 0)
 
         rsrc_rva = sec_rva + rsrc_start
         rsrc_size = len(rdata) - rsrc_start
@@ -725,6 +764,7 @@ def _build_synthetic_pe32_plus(
         IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA
         | IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE
         | IMAGE_DLLCHARACTERISTICS_NX_COMPAT
+        | IMAGE_DLLCHARACTERISTICS_GUARD_CF
     )
     struct.pack_into("<H", headers, opt_off + 70, dll_chars)
     struct.pack_into("<I", headers, opt_off + 108, 16)
@@ -798,7 +838,7 @@ def run_synthetic_unit_tests() -> None:
                 include_icons=True,
                 include_load_config=True,
                 include_cet=True,
-                icon_group_id=EXPLORER_ICON_RESOURCE_ID,
+                icon_group_ids=EXPLORER_ICON_RESOURCE_IDS,
             )
         )
 
@@ -828,7 +868,7 @@ def run_synthetic_unit_tests() -> None:
         else:
             raise AssertionError("missing icon on exe was not caught")
 
-        # Negative check: explorer_ext with wrong RT_GROUP_ICON ID (1 != 101)
+        # Negative check: explorer_ext with wrong RT_GROUP_ICON ID (1 != 101/102)
         d_wrong_icon = Path(tmp) / "ext-wrong-icon"
         shutil.copytree(d, d_wrong_icon)
         (d_wrong_icon / "totaldrop_explorer_ext.dll").write_bytes(
@@ -840,7 +880,7 @@ def run_synthetic_unit_tests() -> None:
                 include_icons=True,
                 include_load_config=True,
                 include_cet=True,
-                icon_group_id=1,
+                icon_group_ids=(1,),
             )
         )
         try:
@@ -849,6 +889,45 @@ def run_synthetic_unit_tests() -> None:
             assert "101" in str(exc)
         else:
             raise AssertionError("wrong RT_GROUP_ICON ID on explorer_ext was not caught")
+
+        # Negative check: explorer_ext missing RT_GROUP_ICON 102
+        d_missing_102 = Path(tmp) / "ext-missing-102"
+        shutil.copytree(d, d_missing_102)
+        (d_missing_102 / "totaldrop_explorer_ext.dll").write_bytes(
+            _build_synthetic_pe32_plus(
+                machine=IMAGE_FILE_MACHINE_AMD64,
+                is_dll=True,
+                imports=["kernel32_long_placeholder.dll"],
+                exports=list(EXPLORER_EXT_EXPORTS),
+                include_icons=True,
+                include_load_config=True,
+                include_cet=True,
+                icon_group_ids=(101,),
+            )
+        )
+        try:
+            verify_unpacked_dir(d_missing_102, arch="x64", milestone="M3")
+        except ValueError as exc:
+            assert "102" in str(exc)
+        else:
+            raise AssertionError("missing RT_GROUP_ICON 102 on explorer_ext was not caught")
+
+        # Negative check: missing GUARD_CF on FFI DLL
+        d_no_cfg = Path(tmp) / "no-guard-cf"
+        shutil.copytree(d, d_no_cfg)
+        ffi_no_cfg = d_no_cfg / "totaldrop_windows_ffi.dll"
+        pe_cfg = parse_pe32_plus(ffi_no_cfg)
+        raw_cfg = bytearray(ffi_no_cfg.read_bytes())
+        dc_off = pe_cfg["dll_chars_off"]
+        val = struct.unpack_from("<H", raw_cfg, dc_off)[0] & ~IMAGE_DLLCHARACTERISTICS_GUARD_CF
+        struct.pack_into("<H", raw_cfg, dc_off, val)
+        ffi_no_cfg.write_bytes(bytes(raw_cfg))
+        try:
+            verify_unpacked_dir(d_no_cfg, arch="x64", milestone="M4")
+        except ValueError as exc:
+            assert "GUARD_CF" in str(exc), f"unexpected error: {exc}"
+        else:
+            raise AssertionError("missing GUARD_CF flag was not caught")
 
         # Negative check: explorer_ext missing DllCanUnloadNow
         d_no_com = Path(tmp) / "ext-no-com"
@@ -862,7 +941,7 @@ def run_synthetic_unit_tests() -> None:
                 include_icons=True,
                 include_load_config=True,
                 include_cet=True,
-                icon_group_id=EXPLORER_ICON_RESOURCE_ID,
+                icon_group_ids=EXPLORER_ICON_RESOURCE_IDS,
             )
         )
         try:
@@ -949,7 +1028,7 @@ def run_synthetic_unit_tests() -> None:
                 include_icons=True,
                 include_load_config=True,
                 include_cet=False,
-                icon_group_id=EXPLORER_ICON_RESOURCE_ID,
+                icon_group_ids=EXPLORER_ICON_RESOURCE_IDS,
             )
         )
         for ms in ("M1", "M2", "M3", "M4"):
@@ -1007,7 +1086,7 @@ def run_synthetic_unit_tests() -> None:
                     include_icons=True,
                     include_load_config=True,
                     include_cet=want_cet,
-                    icon_group_id=EXPLORER_ICON_RESOURCE_ID,
+                    icon_group_ids=EXPLORER_ICON_RESOURCE_IDS,
                 )
             )
             verify_unpacked_dir(d_short, arch=arch_tag, milestone="M4")
@@ -1070,7 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.unit_test_synthetic:
             run_synthetic_unit_tests()
-            print("verify_pe_hardening synthetic unit tests OK (x64 + arm64 + M1-M4 + COM icon 101 + all mutations)")
+            print("verify_pe_hardening synthetic unit tests OK (x64 + arm64 + M1-M4 + COM icons 101/102 + GUARD_CF + all mutations)")
             return 0
         if args.unpacked is None:
             parser.error("--unpacked is required unless --unit-test-synthetic is specified")

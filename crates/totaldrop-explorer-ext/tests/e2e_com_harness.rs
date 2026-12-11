@@ -20,8 +20,9 @@
 use std::error::Error as StdError;
 
 use totaldrop_explorer_ext::{
-    CLSID_TOTALDROP_EXPLORER_COMMAND_STR, HRESULT_ERROR_BUFFER_OVERFLOW,
-    MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec, prepare_explorer_envelope,
+    CLSID_TOTALDROP_EXPLORER_COMMAND_STR, HRESULT_ERROR_BUFFER_OVERFLOW, ICON_RESOURCE_ID_DARK,
+    ICON_RESOURCE_ID_LIGHT, MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec,
+    format_icon_resource_spec_for_id, prepare_explorer_envelope, resolve_icon_resource_id,
     resolve_verb_title, resolve_verb_tooltip,
 };
 
@@ -66,6 +67,38 @@ fn explorer_ext_cross_platform_clsid_icon_and_5_locale_golden_parity() -> TestRe
         .collect();
     assert!(prepare_explorer_envelope(&bad_10001, Some(1)).is_err());
     Ok(())
+}
+
+#[test]
+fn explorer_ext_dual_theme_icon_selection_adversarial_truth_table() {
+    assert_eq!(ICON_RESOURCE_ID_LIGHT, 101);
+    assert_eq!(ICON_RESOURCE_ID_DARK, 102);
+
+    // AppsUseLightTheme = 1 -> Light mode -> ID 101
+    assert_eq!(resolve_icon_resource_id(Some(1)), 101);
+
+    // AppsUseLightTheme = 0 -> Dark mode -> ID 102
+    assert_eq!(resolve_icon_resource_id(Some(0)), 102);
+
+    // Missing key / None -> Default fallback -> ID 101
+    assert_eq!(resolve_icon_resource_id(None), 101);
+
+    // Non-standard DWORD values (e.g. 2, 99, u32::MAX) -> Default fallback -> ID 101
+    assert_eq!(resolve_icon_resource_id(Some(2)), 101);
+    assert_eq!(resolve_icon_resource_id(Some(99)), 101);
+    assert_eq!(resolve_icon_resource_id(Some(u32::MAX)), 101);
+
+    // Format specifiers
+    let dll = r"C:\TotalDrop\totaldrop_explorer_ext.dll";
+    assert_eq!(
+        format_icon_resource_spec_for_id(dll, 101),
+        format!("{dll},-101")
+    );
+    assert_eq!(
+        format_icon_resource_spec_for_id(dll, 102),
+        format!("{dll},-102")
+    );
+    assert_eq!(format_icon_resource_spec(dll), format!("{dll},-101"));
 }
 
 #[cfg(windows)]

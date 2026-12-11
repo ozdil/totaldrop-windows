@@ -24,7 +24,7 @@
       "status": "WINDOWS_ONLY_READY",
       "preconditions": "Packaged M2 app running on Windows 11 desktop in Light theme.",
       "inputs": "Switch Windows OS theme live from Light to Dark without restarting; walk full UI Automation tree.",
-      "exact_oracle": "Backdrop uses MicaBackdrop (or DesktopAcrylicBackdrop fallback), DWM caption colors update live, Kose brush switches #6D4AE0 -> #A68BFF, every focusable UIA control exposes non-empty Name and valid ControlType, and ProgressBar exposes RangeValuePattern.",
+      "exact_oracle": "Backdrop uses MicaBackdrop (or DesktopAcrylicBackdrop fallback), DWM caption colors update live, Beam Drop brush switches #14161D -> #F2F4F8, every focusable UIA control exposes non-empty Name and valid ControlType, and ProgressBar exposes RangeValuePattern.",
       "verification_evidence_required": "UIA tree dump JSON + Light/Dark titlebar & Kose pixel captures."
     },
     {

@@ -3,8 +3,8 @@
 
 //! Bridge over [`totaldrop_core`] options, async send/receive session
 //! preparation, cancellation tokens, progress projections, error mapping, and
-//! TotalDrop's platform-invariant brand mark motion (`Kose`, ADR 0016 &
-//! `totaldrop-core/docs/design.md`).
+//! TotalDrop's platform-invariant brand mark motion (`Beam Drop` / `Beam Pulse`,
+//! ADR 0016, ADR 0030 & `totaldrop-core/docs/design.md`).
 
 use std::path::{Path, PathBuf};
 
@@ -18,22 +18,35 @@ use totaldrop_proto::CodeError;
 use crate::l10n::{RegionalPercent, WindowsLocalizer};
 use crate::uri::{UriValidationError, ValidatedCode};
 
-/// TotalDrop brand mark (`Kose`) SVG path on its 112x112 unit canvas
-/// (`totaldrop-core/docs/design.md`). Never mirrored in right-to-left layouts.
-pub const MARK_SVG_PATH: &str = "M55 15H97V57A42 42 0 1 1 55 15Z";
+/// TotalDrop brand mark (`Beam Drop`, ADR 0030) combined SVG path on its
+/// 112x112 unit canvas (`totaldrop-core/docs/design.md`). Never mirrored in
+/// right-to-left layouts.
+pub const MARK_SVG_PATH: &str = "M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z";
 
-/// TotalDrop brand mark color on light backgrounds (`#6D4AE0`).
-pub const MARK_HEX_LIGHT: &str = "#6D4AE0";
+/// Upper-left Beam Drop half path (`(-2, -2)` during active Beam Pulse).
+pub const MARK_UPPER_SVG_PATH: &str =
+    "M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75Z";
 
-/// TotalDrop brand mark color on dark backgrounds (`#A68BFF`).
-pub const MARK_HEX_DARK: &str = "#A68BFF";
+/// Lower-right Beam Drop half path (`(+2, +2)` during active Beam Pulse).
+pub const MARK_LOWER_SVG_PATH: &str = "M83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z";
 
-/// Full 4-quarter rotation cycle duration of the `Kose` mark during an active
-/// transfer (`3200 ms`, `totaldrop-core/docs/design.md`).
-pub const MARK_CYCLE_MS: u32 = 3200;
+/// Unified Beam Drop completion droplet path (ADR 0030).
+pub const MARK_DONE_SVG_PATH: &str = "M56.00 13.00L80.75 37.75A35.00 35.00 0 1 1 31.25 37.75Z";
 
-/// Duration of each 90-degree quarter step (`600 ms` turn + `200 ms` dwell =
-/// `800 ms`).
+/// Completion checkmark stroke path inside [`MARK_DONE_SVG_PATH`] (ADR 0030).
+pub const MARK_DONE_CHECK_SVG_PATH: &str = "M41 63L52 74L72 52";
+
+/// TotalDrop brand mark color on light backgrounds (Obsidian Ink `#14161D`, ADR 0030).
+pub const MARK_HEX_LIGHT: &str = "#14161D";
+
+/// TotalDrop brand mark color on dark backgrounds (Chalk White `#F2F4F8`, ADR 0030).
+pub const MARK_HEX_DARK: &str = "#F2F4F8";
+
+/// Full 3-phase `Beam Pulse` cycle duration during an active transfer
+/// (`2400 ms`: `800 ms` open + `800 ms` close + `800 ms` rest, ADR 0030).
+pub const MARK_CYCLE_MS: u32 = 2400;
+
+/// Duration of each `Beam Pulse` phase (`800 ms`, ADR 0030).
 pub const MARK_QUARTER_MS: u32 = 800;
 
 /// Validated settings snapshot shared between WinUI 3 Settings and

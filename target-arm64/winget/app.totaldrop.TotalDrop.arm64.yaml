@@ -4,7 +4,8 @@
 #
 # Per ADR 0016, TotalDrop distributes exclusively as Microsoft Store-signed MSIX
 # (`winget install --source msstore 9N...`). This arm64 manifest documents the
-# isolated native ARM64 MSIX installer metadata for Snapdragon X Copilot+ PCs.
+# isolated native ARM64 MSIX installer metadata for Windows 11 on ARM64
+# (all Qualcomm Snapdragon 7c/8cx/SQ/X/X2 series and NVIDIA N1/N1X).
 
 PackageIdentifier: app.totaldrop.TotalDrop
 PackageVersion: 0.1.0-beta.1
@@ -21,7 +22,8 @@ ShortDescription: Send files straight to another device, end-to-end encrypted
 Description: >-
   TotalDrop sends files and folders from one device to another, end-to-end
   encrypted with CPace, QUIC, Noise XXpsk3 + ML-KEM-768, and BLAKE3-verified
-  STREAM chunks. Native ARM64 build for Windows 11 on ARM and Copilot+ PCs.
+  STREAM chunks. Native ARM64 build for Windows 11 Home & Pro on ARM64
+  (all Qualcomm Snapdragon series and NVIDIA N1/N1X).
 Moniker: totaldrop
 Tags:
   - arm64

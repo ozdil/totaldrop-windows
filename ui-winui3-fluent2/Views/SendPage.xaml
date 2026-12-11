@@ -9,35 +9,70 @@
     AutomationProperties.Name="{x:Bind ViewModel.PageTitle, Mode=OneWay}">
 
     <Page.Resources>
-        <Storyboard x:Name="SendKoseStoryboard" RepeatBehavior="Forever">
+        <Storyboard x:Name="SendBeamPulseStoryboard" RepeatBehavior="Forever">
             <DoubleAnimationUsingKeyFrames
-                Storyboard.TargetName="SendKoseRotate"
-                Storyboard.TargetProperty="Angle"
-                Duration="0:0:3.2">
-                <SplineDoubleKeyFrame KeyTime="0:0:0.6" Value="90">
+                Storyboard.TargetName="SendBeamUpperTranslate"
+                Storyboard.TargetProperty="X"
+                Duration="0:0:2.4">
+                <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="-2">
                     <SplineDoubleKeyFrame.KeySpline>
                         <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                     </SplineDoubleKeyFrame.KeySpline>
                 </SplineDoubleKeyFrame>
-                <LinearDoubleKeyFrame KeyTime="0:0:0.8" Value="90" />
-                <SplineDoubleKeyFrame KeyTime="0:0:1.4" Value="180">
+                <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
                     <SplineDoubleKeyFrame.KeySpline>
                         <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                     </SplineDoubleKeyFrame.KeySpline>
                 </SplineDoubleKeyFrame>
-                <LinearDoubleKeyFrame KeyTime="0:0:1.6" Value="180" />
-                <SplineDoubleKeyFrame KeyTime="0:0:2.2" Value="270">
+                <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+            </DoubleAnimationUsingKeyFrames>
+            <DoubleAnimationUsingKeyFrames
+                Storyboard.TargetName="SendBeamUpperTranslate"
+                Storyboard.TargetProperty="Y"
+                Duration="0:0:2.4">
+                <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="-2">
                     <SplineDoubleKeyFrame.KeySpline>
                         <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                     </SplineDoubleKeyFrame.KeySpline>
                 </SplineDoubleKeyFrame>
-                <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="270" />
-                <SplineDoubleKeyFrame KeyTime="0:0:3.0" Value="360">
+                <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
                     <SplineDoubleKeyFrame.KeySpline>
                         <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
                     </SplineDoubleKeyFrame.KeySpline>
                 </SplineDoubleKeyFrame>
-                <LinearDoubleKeyFrame KeyTime="0:0:3.2" Value="360" />
+                <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+            </DoubleAnimationUsingKeyFrames>
+            <DoubleAnimationUsingKeyFrames
+                Storyboard.TargetName="SendBeamLowerTranslate"
+                Storyboard.TargetProperty="X"
+                Duration="0:0:2.4">
+                <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="2">
+                    <SplineDoubleKeyFrame.KeySpline>
+                        <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                    </SplineDoubleKeyFrame.KeySpline>
+                </SplineDoubleKeyFrame>
+                <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
+                    <SplineDoubleKeyFrame.KeySpline>
+                        <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                    </SplineDoubleKeyFrame.KeySpline>
+                </SplineDoubleKeyFrame>
+                <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
+            </DoubleAnimationUsingKeyFrames>
+            <DoubleAnimationUsingKeyFrames
+                Storyboard.TargetName="SendBeamLowerTranslate"
+                Storyboard.TargetProperty="Y"
+                Duration="0:0:2.4">
+                <SplineDoubleKeyFrame KeyTime="0:0:0.8" Value="2">
+                    <SplineDoubleKeyFrame.KeySpline>
+                        <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                    </SplineDoubleKeyFrame.KeySpline>
+                </SplineDoubleKeyFrame>
+                <SplineDoubleKeyFrame KeyTime="0:0:1.6" Value="0">
+                    <SplineDoubleKeyFrame.KeySpline>
+                        <KeySpline ControlPoint1="0.65,0" ControlPoint2="0.35,1" />
+                    </SplineDoubleKeyFrame.KeySpline>
+                </SplineDoubleKeyFrame>
+                <LinearDoubleKeyFrame KeyTime="0:0:2.4" Value="0" />
             </DoubleAnimationUsingKeyFrames>
         </Storyboard>
     </Page.Resources>
@@ -93,13 +128,13 @@
                         x:Name="DropTargetCard"
                         Padding="24"
                         CornerRadius="8"
-                        Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                        BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1"
                         AutomationProperties.Name="{x:Bind ViewModel.Strings.SendDropHere, Mode=OneWay}"
                         AutomationProperties.HelpText="{x:Bind ViewModel.Strings.SendDropHint, Mode=OneWay}">
                         <StackPanel Spacing="12" HorizontalAlignment="Center">
-                            <SymbolIcon Symbol="OpenFile" />
+                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8E5;" />
                             <TextBlock
                                 Text="{x:Bind ViewModel.Strings.SendDropHere, Mode=OneWay}"
                                 Style="{StaticResource SubtitleTextBlockStyle}"
@@ -136,7 +171,7 @@
                                     ToolTipService.ToolTip="{x:Bind ViewModel.Strings.PickTitle, Mode=OneWay}"
                                     AutomationProperties.Name="{x:Bind ViewModel.Strings.PickTitle, Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <SymbolIcon Symbol="Folder" />
+                                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8B7;" />
                                         <TextBlock
                                             Text="{x:Bind ViewModel.Strings.PickTitle, Mode=OneWay}"
                                             TextWrapping="Wrap"
@@ -171,8 +206,8 @@
                                 <Border
                                     Padding="12,8"
                                     CornerRadius="6"
-                                    Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                                    BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="1">
                                     <Border.ContextFlyout>
                                         <MenuFlyout>
@@ -182,7 +217,7 @@
                                                 Tag="{x:Bind}"
                                                 Click="OnRevealItemInFolderClick">
                                                 <MenuFlyoutItem.Icon>
-                                                    <SymbolIcon Symbol="Folder" />
+                                                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8B7;" />
                                                 </MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
                                             <MenuFlyoutItem
@@ -190,7 +225,7 @@
                                                 Tag="{x:Bind}"
                                                 Click="OnRemoveItemClick">
                                                 <MenuFlyoutItem.Icon>
-                                                    <SymbolIcon Symbol="Delete" />
+                                                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE74D;" />
                                                 </MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
                                         </MenuFlyout>
@@ -220,7 +255,7 @@
                                             Tag="{x:Bind}"
                                             Click="OnRemoveItemClick"
                                             AutomationProperties.Name="{x:Bind RemoveAccessibleName, Mode=OneWay}">
-                                            <SymbolIcon Symbol="Cancel" />
+                                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE711;" />
                                         </Button>
                                     </Grid>
                                 </Border>
@@ -365,14 +400,23 @@
                     AutomationProperties.AccessibilityView="Raw">
                     <Canvas Width="112" Height="112">
                         <Path
-                            Data="M55 15H97V57A42 42 0 1 1 55 15Z"
+                            Data="M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75Z"
                             Fill="{ThemeResource TotalDropMarkBrush}">
                             <Path.RenderTransform>
-                                <RotateTransform
-                                    x:Name="SendKoseRotate"
-                                    CenterX="55"
-                                    CenterY="57"
-                                    Angle="0" />
+                                <TranslateTransform
+                                    x:Name="SendBeamUpperTranslate"
+                                    X="0"
+                                    Y="0" />
+                            </Path.RenderTransform>
+                        </Path>
+                        <Path
+                            Data="M83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z"
+                            Fill="{ThemeResource TotalDropMarkBrush}">
+                            <Path.RenderTransform>
+                                <TranslateTransform
+                                    x:Name="SendBeamLowerTranslate"
+                                    X="0"
+                                    Y="0" />
                             </Path.RenderTransform>
                         </Path>
                     </Canvas>
@@ -392,8 +436,8 @@
                     Visibility="{x:Bind ViewModel.CodeCardVisibility, Mode=OneWay}"
                     Padding="20"
                     CornerRadius="8"
-                    Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                    BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     AutomationProperties.LandmarkType="Custom"
                     AutomationProperties.LocalizedLandmarkType="{x:Bind ViewModel.Strings.SendYourCode, Mode=OneWay}"
@@ -468,8 +512,8 @@
                     Visibility="{x:Bind ViewModel.VerificationVisibility, Mode=OneWay}"
                     Padding="16"
                     CornerRadius="8"
-                    Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                    BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     AutomationProperties.Name="{x:Bind ViewModel.Strings.VerificationTitle, Mode=OneWay}">
                     <StackPanel Spacing="6">
@@ -549,8 +593,8 @@
                 Visibility="{x:Bind ViewModel.DoneVisibility, Mode=OneWay}"
                 Padding="24"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1">
                 <StackPanel Spacing="12" HorizontalAlignment="Center">
                     <Viewbox
@@ -560,10 +604,10 @@
                         AutomationProperties.AccessibilityView="Raw">
                         <Canvas Width="112" Height="112">
                             <Path
-                                Data="M55 15H97V57A42 42 0 1 1 55 15Z"
+                                Data="M56.00 13.00L80.75 37.75A35.00 35.00 0 1 1 31.25 37.75Z"
                                 Fill="{ThemeResource TotalDropMarkBrush}" />
                             <Path
-                                Data="M37 58 L50 71 L74 45"
+                                Data="M41 63L52 74L72 52"
                                 Stroke="{ThemeResource TotalDropMarkOnBrush}"
                                 StrokeThickness="9"
                                 StrokeStartLineCap="Round"
@@ -606,8 +650,8 @@
                 Visibility="{x:Bind ViewModel.FailedVisibility, Mode=OneWay}"
                 Padding="20"
                 CornerRadius="8"
-                Background="{ThemeResource TotalDropCardBackgroundBrush}"
-                BorderBrush="{ThemeResource TotalDropCardStrokeBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1">
                 <StackPanel Spacing="12">
                     <TextBlock

@@ -883,4 +883,128 @@ public sealed class WindowsShellIntegrationTests
         string[] ipcArgs = ["--ipc-await"];
         Assert.Equal(ipcArgs, WindowActivationCoordinator.ResolveRelativeCliPaths(ipcArgs, cwd.Path));
     }
+
+    [Fact(DisplayName = "Dual-theme icon lookup: AppsUseLightTheme=1 -> ID 101, AppsUseLightTheme=0 -> ID 102")]
+    public void WindowsSendToService_DualThemeIconLookup_MatchesWindows11Specification()
+    {
+        // AppsUseLightTheme == 1 -> Light mode -> ID 101
+        Assert.Equal(101, WindowsSendToService.ResolveThemeIconResourceId(1));
+
+        // AppsUseLightTheme == 0 -> Dark mode -> ID 102
+        Assert.Equal(102, WindowsSendToService.ResolveThemeIconResourceId(0));
+
+        // Missing or null -> Default 101
+        Assert.Equal(101, WindowsSendToService.ResolveThemeIconResourceId(null));
+        Assert.Equal(101, WindowsSendToService.ResolveThemeIconResourceId(2));
+    }
+
+    [Fact(DisplayName = "SendTo integration: Creates and deletes shortcut cleanly without throwing")]
+    public void WindowsSendToService_CreatesAndDeletesShortcutCleanly()
+    {
+        using TempDir tmp = new("sendto-crud");
+        string testTarget = Path.Combine(tmp.Path, "totaldrop.exe");
+        File.WriteAllText(testTarget, "mock exe");
+
+        // Enable: creates localized shortcut targeting totaldrop.exe with --explorer-send --
+        bool created = WindowsSendToService.Sync(
+            enabled: true,
+            localizedVerbName: "Send with TotalDrop",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget);
+        Assert.True(created);
+
+        string expectedShortcut = Path.Combine(tmp.Path, "Send with TotalDrop.lnk");
+        Assert.True(File.Exists(expectedShortcut));
+
+        Assert.True(WindowsSendToService.TryReadShortcutTarget(expectedShortcut, out string? readTarget));
+        Assert.NotNull(readTarget);
+        StringComparer pathComparer = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        Assert.Equal(Path.GetFullPath(testTarget), Path.GetFullPath(readTarget), pathComparer);
+
+        // Disable: deletes shortcut cleanly
+        bool disabled = WindowsSendToService.Sync(
+            enabled: false,
+            localizedVerbName: "Send with TotalDrop",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget);
+        Assert.True(disabled);
+        Assert.False(File.Exists(expectedShortcut));
+        Assert.Empty(Directory.GetFiles(tmp.Path, "*.lnk"));
+    }
+
+    [Fact(DisplayName = "SendTo integration: Multi-locale sweep cleans all 35 language variants without touching foreign shortcuts")]
+    public void WindowsSendToService_MultiLocaleSweepAndCleanupAcross35Languages()
+    {
+        using TempDir tmp = new("sendto-sweep");
+
+        // Populate multiple localized shortcut names from various languages
+        string[] sampleShortcuts =
+        [
+            "Send with TotalDrop.lnk",
+            "TotalDrop ile gönder.lnk",
+            "Mit TotalDrop senden.lnk",
+            "用 TotalDrop 傳送.lnk",
+            "إرسال باستخدام TotalDrop.lnk",
+            "TotalDrop で送信.lnk",
+            "StaleTotalDrop.lnk",
+        ];
+
+        foreach (string name in sampleShortcuts)
+        {
+            File.WriteAllText(Path.Combine(tmp.Path, name), "dummy lnk");
+        }
+
+        // An unrelated application shortcut must be preserved intact
+        string foreignLnk = Path.Combine(tmp.Path, "Bluetooth Device.lnk");
+        File.WriteAllText(foreignLnk, "keep this file");
+
+        int deleted = WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path);
+        Assert.Equal(sampleShortcuts.Length, deleted);
+
+        // Verify all TotalDrop shortcuts were deleted and only the foreign shortcut remains
+        Assert.True(File.Exists(foreignLnk));
+        Assert.Single(Directory.GetFiles(tmp.Path, "*.lnk"));
+
+        // Language transition: switching language creates new locale name and sweeps previous
+        bool transitioned = WindowsSendToService.Sync(
+            enabled: true,
+            localizedVerbName: "TotalDrop ile gönder",
+            sendToDirectory: tmp.Path,
+            targetExecutable: Path.Combine(tmp.Path, "totaldrop.exe"));
+        Assert.True(transitioned);
+
+        Assert.True(File.Exists(Path.Combine(tmp.Path, "TotalDrop ile gönder.lnk")));
+        Assert.True(File.Exists(foreignLnk));
+        Assert.Equal(2, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+
+        // Switch to German: Turkish shortcut is swept, German shortcut is created
+        bool switchedToDe = WindowsSendToService.Sync(
+            enabled: true,
+            localizedVerbName: "Mit TotalDrop senden",
+            sendToDirectory: tmp.Path,
+            targetExecutable: Path.Combine(tmp.Path, "totaldrop.exe"));
+        Assert.True(switchedToDe);
+
+        Assert.True(File.Exists(Path.Combine(tmp.Path, "Mit TotalDrop senden.lnk")));
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "TotalDrop ile gönder.lnk")));
+        Assert.True(File.Exists(foreignLnk));
+        Assert.Equal(2, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+    }
+
+    [Fact(DisplayName = "SendTo integration: GetAll35LocalizedShortcutNames returns non-empty names across all 35 locales")]
+    public void WindowsSendToService_GetAll35LocalizedShortcutNames_ContainsAllExpectedLocales()
+    {
+        HashSet<string> names = WindowsSendToService.GetAll35LocalizedShortcutNames();
+        Assert.True(names.Count >= 35);
+        Assert.Contains("Send with TotalDrop.lnk", names);
+        Assert.Contains("TotalDrop.lnk", names);
+
+        foreach (string name in names)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(name));
+            Assert.DoesNotContain('\uFFFD', name);
+        }
+    }
 }

@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-101 ICON "TotalDrop.ico"
+101 ICON "TotalDrop-Light.ico"
+102 ICON "TotalDrop-Dark.ico"

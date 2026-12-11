@@ -270,7 +270,8 @@ public sealed record AppSettingsFileDto(
     int? WindowX = null,
     int? WindowY = null,
     int? WindowWidth = null,
-    int? WindowHeight = null);
+    int? WindowHeight = null,
+    bool? SendToIntegrationEnabled = null);
 
 /// <summary>
 /// Flat Native AOT DTO matching every NDJSON line emitted by

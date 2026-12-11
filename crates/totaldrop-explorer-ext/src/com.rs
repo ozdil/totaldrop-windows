@@ -41,6 +41,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{
@@ -53,9 +56,9 @@ use windows_sys::core::{BOOL, GUID, HRESULT, IID_IUnknown, IUnknown_Vtbl, PCWSTR
 
 use crate::{
     CLSID_TOTALDROP_EXPLORER_COMMAND_U128, HRESULT_ERROR_BUFFER_OVERFLOW,
-    MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec, hresult_from_win32,
-    parse_mui_multi_sz, prepare_explorer_envelope, resolve_verb_title, resolve_verb_tooltip,
-    sibling_app_exe_path,
+    MAX_EXPLORER_SELECTION_ITEMS, format_icon_resource_spec_for_id, hresult_from_win32,
+    parse_mui_multi_sz, prepare_explorer_envelope, resolve_icon_resource_id, resolve_verb_title,
+    resolve_verb_tooltip, sibling_app_exe_path,
 };
 
 /// `CLSID` of TotalDrop's File Explorer `IExplorerCommand` server
@@ -590,6 +593,46 @@ unsafe extern "system" fn cmd_get_title(
     })
 }
 
+fn query_apps_use_light_theme() -> Option<u32> {
+    let subkey_w: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let val_name_w: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+
+    let mut hkey: HKEY = ptr::null_mut();
+    // SAFETY: Calling Win32 `RegOpenKeyExW` with a NUL-terminated UTF-16 subkey string.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+
+    let mut val_type: u32 = 0;
+    let mut data: u32 = 0;
+    let mut data_len: u32 = size_of::<u32>() as u32;
+
+    // SAFETY: Calling Win32 `RegQueryValueExW` on a valid open registry handle with valid output buffers.
+    let query_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_name_w.as_ptr(),
+            ptr::null(),
+            &mut val_type,
+            (&mut data as *mut u32).cast::<u8>(),
+            &mut data_len,
+        )
+    };
+
+    // SAFETY: Closing the registry handle opened by `RegOpenKeyExW`.
+    let _ = unsafe { RegCloseKey(hkey) };
+
+    if query_status == ERROR_SUCCESS && val_type == REG_DWORD && data_len == 4 {
+        Some(data)
+    } else {
+        None
+    }
+}
+
 unsafe extern "system" fn cmd_get_icon(
     _this: *mut c_void,
     _psi_item_array: *mut IShellItemArray,
@@ -605,7 +648,9 @@ unsafe extern "system" fn cmd_get_icon(
         let Some(module_path) = resolve_current_module_path() else {
             return E_FAIL;
         };
-        let icon_spec = format_icon_resource_spec(&module_path);
+        let theme_setting = query_apps_use_light_theme();
+        let icon_id = resolve_icon_resource_id(theme_setting);
+        let icon_spec = format_icon_resource_spec_for_id(&module_path, icon_id);
         match alloc_co_task_mem_wstr(&icon_spec) {
             Ok(wstr) => {
                 // SAFETY: `ppsz_icon` was validated non-null above.

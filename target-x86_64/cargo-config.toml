@@ -23,6 +23,9 @@ rustflags = [
     # AVX2 (`+avx2`) is runtime-dispatched by blake3 and ring on Haswell / Zen+ and newer.
     # Static MSVC CRT (`+crt-static`) eliminates VCRUNTIME140*.dll imports (Microsoft Store Policy 10.2.4.1).
     "-C", "target-feature=+aes,+pclmulqdq,+sse4.2,+crt-static",
+    # Enable full Control Flow Guard (CFG) codegen + linker guard tables.
+    "-C", "control-flow-guard=yes",
+    "-C", "link-arg=/GUARD:CF",
     # Harden Win32 DLL search order (`LOAD_LIBRARY_SEARCH_SYSTEM32` = 0x800) against DLL planting.
     "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
     # Enable Intel CET / AMD Shadow Stack compatibility and 64-bit high-entropy ASLR.

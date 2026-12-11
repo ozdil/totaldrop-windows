@@ -367,4 +367,30 @@ public sealed class SettingsStoreTests
             Assert.Empty(Directory.GetFiles(tmpConc.Path, "*.tmp"));
         }
     }
+
+    [Fact]
+    public void SendToIntegrationEnabled_PersistsAtomicallyAndSurvivesReload()
+    {
+        using TempSettingsDir tmp = new("sendto-enabled");
+        SettingsStore store = new(tmp.Path);
+        Assert.False(store.SendToIntegrationEnabled);
+
+        Assert.True(store.TrySetSendToIntegrationEnabled(true));
+        Assert.True(store.SendToIntegrationEnabled);
+
+        string rawJson = File.ReadAllText(store.SettingsPath);
+        using (JsonDocument doc = JsonDocument.Parse(rawJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("send_to_integration_enabled").GetBoolean());
+        }
+
+        SettingsStore reloaded = new(tmp.Path);
+        Assert.True(reloaded.SendToIntegrationEnabled);
+
+        Assert.True(reloaded.TrySetSendToIntegrationEnabled(false));
+        Assert.False(reloaded.SendToIntegrationEnabled);
+
+        SettingsStore reloadedOff = new(tmp.Path);
+        Assert.False(reloadedOff.SendToIntegrationEnabled);
+    }
 }

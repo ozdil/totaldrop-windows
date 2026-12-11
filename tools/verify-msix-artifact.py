@@ -185,8 +185,8 @@ _STREAM_DECOMPRESS_STEP_BYTES = 1 << 20
 
 
 def _build_expected_assets() -> frozenset[str]:
-    """Return the exact 46 canonical Kose asset filenames matching tools/render-windows-assets.py."""
-    names: list[str] = ["TotalDrop.ico"]
+    """Return the exact 48 canonical Beam Drop asset filenames matching tools/render-windows-assets.py."""
+    names: list[str] = ["TotalDrop.ico", "TotalDrop-Light.ico", "TotalDrop-Dark.ico"]
     for prefix in (
         "StoreLogo",
         "Square44x44Logo",
@@ -613,16 +613,17 @@ assert GetIconFn(cmd_vtbl[4])(cmd_ptr, None, ctypes.byref(icon_ptr)) == 0
 assert icon_ptr.value
 icon_spec = ctypes.wstring_at(icon_ptr.value)
 ole32.CoTaskMemFree(icon_ptr)
-assert icon_spec.endswith(",-101"), f"unexpected GetIcon spec: {icon_spec}"
+assert icon_spec.endswith((",-101", ",-102")), f"unexpected GetIcon spec: {icon_spec}"
 
-large_ico = ctypes.c_void_p()
-small_ico = ctypes.c_void_p()
-extracted = shell32.ExtractIconExW(dll_path, -101, ctypes.byref(large_ico), ctypes.byref(small_ico), 1)
-assert extracted >= 1, f"ExtractIconExW(dll, -101) failed: {extracted}"
-if large_ico.value:
-    user32.DestroyIcon(large_ico)
-if small_ico.value:
-    user32.DestroyIcon(small_ico)
+for icon_res_id in (-101, -102):
+    large_ico = ctypes.c_void_p()
+    small_ico = ctypes.c_void_p()
+    extracted = shell32.ExtractIconExW(dll_path, icon_res_id, ctypes.byref(large_ico), ctypes.byref(small_ico), 1)
+    assert extracted >= 1, f"ExtractIconExW(dll, {icon_res_id}) failed: {extracted}"
+    if large_ico.value:
+        user32.DestroyIcon(large_ico)
+    if small_ico.value:
+        user32.DestroyIcon(small_ico)
 
 state = ctypes.c_int32(-1)
 assert GetStateFn(cmd_vtbl[7])(cmd_ptr, None, 0, ctypes.byref(state)) == 0
@@ -7005,7 +7006,7 @@ def main(argv: list[str] | None = None) -> int:
             cet_note = " + CET_COMPAT" if args.arch == "x64" else ""
             print(
                 f"msix-artifact verify OK: {args.msix.name} ({res['size_bytes']} bytes, "
-                f"arch={args.arch}, version={res['version']}, 46 canonical Assets, "
+                f"arch={args.arch}, version={res['version']}, {len(EXPECTED_ASSETS)} canonical Assets, "
                 f"PE hardening{cet_note} + DependentLoadFlags=0x800 + zero VCRUNTIME140 + "
                 f"{len(REQUIRED_FFI_EXPORTS)} C ABI exports + Explorer COM DLL (icon 101) + "
                 f"COM/Toast/Firewall manifest + Native AOT verified)."
