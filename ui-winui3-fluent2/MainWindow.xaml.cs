@@ -5,6 +5,7 @@ using System.ComponentModel;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Input;
+using Microsoft.UI.System;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -37,6 +38,11 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly UISettings _uiSettings = new();
     private readonly AccessibilitySettings _accessibilitySettings = new();
+    private ThemeSettings? _themeSettings;
+    private bool _subscribedColorValues;
+    private bool _subscribedAdvancedEffects;
+    private bool _subscribedAnimations;
+    private bool _subscribedThemeSettings;
     private readonly SettingsStore _settingsStore = new();
     private string _lastPrimaryTag = "send";
     private bool _sendMarkRunning;
@@ -175,15 +181,87 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         _notificationService.Register();
 
         // Live theme, Accent Color, High Contrast, and OS motion/effects listeners without restart (ADR 0016).
-        _uiSettings.ColorValuesChanged += OnSystemColorsChanged;
-        _uiSettings.AdvancedEffectsEnabledChanged += OnSystemEffectsChanged;
-        _uiSettings.AnimationsEnabledChanged += OnSystemAnimationsEnabledChanged;
-        _accessibilitySettings.HighContrastChanged += OnHighContrastChanged;
+        // Use WinAppSDK ThemeSettings.Changed instead of UWP AccessibilitySettings.HighContrastChanged,
+        // which requires CoreWindow and throws COMException in WinUI 3 desktop apps.
+        SubscribeSystemSettingEvents();
         Activated += OnWindowActivated;
         RootShellGrid.ActualThemeChanged += OnRootActualThemeChanged;
         ShellNavigation.Loaded += OnShellNavigationLoaded;
 
         NavigateToSend();
+    }
+
+    private bool IsHighContrast
+    {
+        get
+        {
+            if (_themeSettings is not null)
+            {
+                try
+                {
+                    return _themeSettings.HighContrast;
+                }
+                catch (Exception)
+                {
+                    // Fall back to AccessibilitySettings.HighContrast if ThemeSettings is unavailable.
+                }
+            }
+
+            try
+            {
+                return _accessibilitySettings.HighContrast;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+
+    private void SubscribeSystemSettingEvents()
+    {
+        try
+        {
+            _uiSettings.ColorValuesChanged += OnSystemColorsChanged;
+            _subscribedColorValues = true;
+        }
+        catch (Exception)
+        {
+            // Ignore shell environments that do not expose UISettings events.
+        }
+
+        try
+        {
+            _uiSettings.AdvancedEffectsEnabledChanged += OnSystemEffectsChanged;
+            _subscribedAdvancedEffects = true;
+        }
+        catch (Exception)
+        {
+            // Ignore shell environments that do not expose UISettings events.
+        }
+
+        try
+        {
+            _uiSettings.AnimationsEnabledChanged += OnSystemAnimationsEnabledChanged;
+            _subscribedAnimations = true;
+        }
+        catch (Exception)
+        {
+            // Ignore shell environments that do not expose UISettings events.
+        }
+
+        if (_themeSettings is not null)
+        {
+            try
+            {
+                _themeSettings.Changed += OnThemeSettingsChanged;
+                _subscribedThemeSettings = true;
+            }
+            catch (Exception)
+            {
+                // Ignore if window-bound ThemeSettings notifications are unavailable.
+            }
+        }
     }
 
     private void ConfigureCustomTitleBar()
@@ -194,6 +272,15 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         nint hwnd = WindowNative.GetWindowHandle(this);
         _hwnd = hwnd;
         Microsoft.UI.WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+        try
+        {
+            _themeSettings = ThemeSettings.CreateForWindowId(windowId);
+        }
+        catch (Exception)
+        {
+            _themeSettings = null;
+        }
+
         AppWindow appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
         appWindow.Closing += OnAppWindowClosing;
@@ -454,7 +541,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private void ConfigureFluentBackdrop()
     {
-        if (_accessibilitySettings.HighContrast || !_uiSettings.AdvancedEffectsEnabled)
+        if (IsHighContrast || !_uiSettings.AdvancedEffectsEnabled)
         {
             SystemBackdrop = null;
             ApplySolidFallbackBackground(useSolidFallback: true);
@@ -858,10 +945,63 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     {
         _isClosed = true;
 
-        _uiSettings.ColorValuesChanged -= OnSystemColorsChanged;
-        _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemEffectsChanged;
-        _uiSettings.AnimationsEnabledChanged -= OnSystemAnimationsEnabledChanged;
-        _accessibilitySettings.HighContrastChanged -= OnHighContrastChanged;
+        if (_subscribedColorValues)
+        {
+            _subscribedColorValues = false;
+            try
+            {
+                _uiSettings.ColorValuesChanged -= OnSystemColorsChanged;
+            }
+            catch (Exception)
+            {
+                // Ignore teardown errors if the shell settings broker already exited.
+            }
+        }
+
+        if (_subscribedAdvancedEffects)
+        {
+            _subscribedAdvancedEffects = false;
+            try
+            {
+                _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemEffectsChanged;
+            }
+            catch (Exception)
+            {
+                // Ignore teardown errors if the shell settings broker already exited.
+            }
+        }
+
+        if (_subscribedAnimations)
+        {
+            _subscribedAnimations = false;
+            try
+            {
+                _uiSettings.AnimationsEnabledChanged -= OnSystemAnimationsEnabledChanged;
+            }
+            catch (Exception)
+            {
+                // Ignore teardown errors if the shell settings broker already exited.
+            }
+        }
+
+        if (_themeSettings is not null)
+        {
+            if (_subscribedThemeSettings)
+            {
+                _subscribedThemeSettings = false;
+                try
+                {
+                    _themeSettings.Changed -= OnThemeSettingsChanged;
+                }
+                catch (Exception)
+                {
+                    // Ignore teardown errors if the window is already being destroyed.
+                }
+            }
+
+            _themeSettings = null;
+        }
+
         Activated -= OnWindowActivated;
         RootShellGrid.ActualThemeChanged -= OnRootActualThemeChanged;
         ShellNavigation.Loaded -= OnShellNavigationLoaded;
@@ -1267,6 +1407,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (!_isClosed)
         {
+            ConfigureFluentBackdrop();
             UpdateTitleBarCaptionColors();
         }
     }
@@ -1333,7 +1474,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         OnSystemEffectsChanged(sender, args);
     }
 
-    private void OnHighContrastChanged(AccessibilitySettings sender, object args)
+    private void OnThemeSettingsChanged(ThemeSettings sender, object args)
     {
         if (_isClosed)
         {
@@ -1351,6 +1492,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
                 ConfigureFluentBackdrop();
                 UpdateTitleBarCaptionColors();
+                RefreshBrandMarkVisual();
             });
         }
         catch (Exception)
@@ -1378,7 +1520,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         titleBar.ButtonBackgroundColor = Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
 
-        if (_accessibilitySettings.HighContrast)
+        if (IsHighContrast)
         {
             Color windowText = _uiSettings.UIElementColor(UIElementType.WindowText);
             Color highlight = _uiSettings.UIElementColor(UIElementType.Highlight);

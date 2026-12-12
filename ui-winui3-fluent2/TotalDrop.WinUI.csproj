@@ -83,9 +83,12 @@
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- Harden Native AOT executable with Control Flow Guard and DLL search order pinning -->
+  <!-- Harden Native AOT executable with DLL search order pinning.
+       NOTE: Do NOT pass /GUARD:CF to .NET 10 Native AOT (ilc.exe): ilc does not
+       emit .gfids$y entries for compiled C# / WinRT callbacks, so /GUARD:CF causes
+       ntdll.dll 0xc0000409 (FAST_FAIL_GUARD_ICALL_CHECK_FAILURE) at WinUI startup.
+       Full -C control-flow-guard=yes + /GUARD:CF remains enforced on all Rust DLLs. -->
   <ItemGroup>
-    <LinkerArg Include="/GUARD:CF" />
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
   </ItemGroup>
 

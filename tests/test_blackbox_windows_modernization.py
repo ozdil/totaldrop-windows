@@ -357,10 +357,29 @@ class TestGate1LiveImplementationAudit(unittest.TestCase):
 
     def test_gate1_m1_compiler_and_linker_flags(self) -> None:
         """Validates M1 PE hardening compiler and linker arguments across target files."""
-        # 1. TotalDrop.WinUI.csproj linker args
+        # 1. TotalDrop.WinUI.csproj linker args:
+        #    /DEPENDENTLOADFLAG:0x800 must be set, while /GUARD:CF must NOT be passed
+        #    to .NET 10 Native AOT (ilc does not emit GFIDS for managed WinRT callbacks).
+        #    Rust DLL targets enforce full -C control-flow-guard=yes + /GUARD:CF.
         csproj = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "TotalDrop.WinUI.csproj").read_text(encoding="utf-8")
-        self.assertIn("/GUARD:CF", csproj, "TotalDrop.WinUI.csproj missing /GUARD:CF")
+        self.assertNotIn('<LinkerArg Include="/GUARD:CF"', csproj, "TotalDrop.WinUI.csproj must not pass /GUARD:CF to .NET Native AOT")
         self.assertIn("/DEPENDENTLOADFLAG:0x800", csproj, "TotalDrop.WinUI.csproj missing /DEPENDENTLOADFLAG:0x800")
+
+        for target_cfg in (
+            TOTALDROP_WINDOWS_ROOT / "target-x86_64" / "cargo-config.toml",
+            TOTALDROP_WINDOWS_ROOT / "target-arm64" / "cargo-config.toml",
+        ):
+            cfg_text = target_cfg.read_text(encoding="utf-8")
+            self.assertIn("control-flow-guard=yes", cfg_text, f"{target_cfg} missing control-flow-guard=yes")
+            self.assertIn("/GUARD:CF", cfg_text, f"{target_cfg} missing /GUARD:CF")
+
+        # 1b. MainWindow.xaml.cs uses WinAppSDK ThemeSettings instead of UWP AccessibilitySettings.HighContrastChanged
+        mw_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
+        self.assertIn("ThemeSettings.CreateForWindowId", mw_cs, "MainWindow.xaml.cs must use WinAppSDK ThemeSettings")
+        self.assertIsNone(
+            re.search(r"HighContrastChanged\s*[+-]=", mw_cs),
+            "MainWindow.xaml.cs must not subscribe to UWP HighContrastChanged",
+        )
 
         # 2. app.manifest hardening
         manifest = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "app.manifest").read_text(encoding="utf-8")

@@ -334,7 +334,15 @@ def parse_pe32_plus(path: Path) -> dict[str, Any]:
     }
 
 
-def _check_common_hardening(pe: dict[str, Any], arch: str, expect_dll: bool, require_load_config: bool) -> None:
+def _check_common_hardening(
+    pe: dict[str, Any],
+    arch: str,
+    expect_dll: bool,
+    require_load_config: bool,
+    *,
+    require_guard_cf: bool = True,
+    forbid_guard_cf: bool = False,
+) -> None:
     label = pe["name"]
     expected_machine = IMAGE_FILE_MACHINE_AMD64 if arch == "x64" else IMAGE_FILE_MACHINE_ARM64
     if pe["machine"] != expected_machine:
@@ -343,14 +351,21 @@ def _check_common_hardening(pe: dict[str, Any], arch: str, expect_dll: bool, req
         raise ValueError(f"{label}: IMAGE_FILE_DLL expected {expect_dll}, got {pe['is_dll']}")
 
     dll_chars = pe["dll_chars"]
-    for bit, flag_name in (
+    required_flags = [
         (IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA, "HIGHENTROPYVA"),
         (IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE, "DYNAMICBASE"),
         (IMAGE_DLLCHARACTERISTICS_NX_COMPAT, "NXCOMPAT"),
-        (IMAGE_DLLCHARACTERISTICS_GUARD_CF, "GUARD_CF"),
-    ):
+    ]
+    if require_guard_cf:
+        required_flags.append((IMAGE_DLLCHARACTERISTICS_GUARD_CF, "GUARD_CF"))
+    for bit, flag_name in required_flags:
         if (dll_chars & bit) == 0:
             raise ValueError(f"{label}: missing DllCharacteristics flag {flag_name}")
+    if forbid_guard_cf and (dll_chars & IMAGE_DLLCHARACTERISTICS_GUARD_CF) != 0:
+        raise ValueError(
+            f"{label}: forbidden DllCharacteristics flag GUARD_CF on .NET Native AOT binary "
+            "(ilc does not emit GFIDS for managed callbacks; causes 0xc0000409 FAST_FAIL_GUARD_ICALL_CHECK_FAILURE)"
+        )
 
     if arch == "x64" and (pe["ex_dll_chars"] & IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT) == 0:
         raise ValueError(f"{label}: missing x64 Debug Directory CETCOMPAT (0x0001)")
@@ -390,8 +405,21 @@ def verify_unpacked_dir(unpacked: Path, arch: str, milestone: str) -> dict[str, 
     exe_pe = parse_pe32_plus(exe_path)
     ffi_pe = parse_pe32_plus(ffi_path)
 
-    _check_common_hardening(exe_pe, arch=arch, expect_dll=False, require_load_config=False)
-    _check_common_hardening(ffi_pe, arch=arch, expect_dll=True, require_load_config=True)
+    _check_common_hardening(
+        exe_pe,
+        arch=arch,
+        expect_dll=False,
+        require_load_config=False,
+        require_guard_cf=False,
+        forbid_guard_cf=True,
+    )
+    _check_common_hardening(
+        ffi_pe,
+        arch=arch,
+        expect_dll=True,
+        require_load_config=True,
+        require_guard_cf=True,
+    )
 
     # Native AOT purity on exe: zero CLR header and zero CLR/JIT DLL imports
     if exe_pe["clr_header"] != (0, 0):
@@ -427,7 +455,13 @@ def verify_unpacked_dir(unpacked: Path, arch: str, milestone: str) -> dict[str, 
         if not ext_path.is_file():
             raise ValueError(f"missing Explorer COM shell extension DLL ({milestone}): {ext_path}")
         ext_pe = parse_pe32_plus(ext_path)
-        _check_common_hardening(ext_pe, arch=arch, expect_dll=True, require_load_config=True)
+        _check_common_hardening(
+            ext_pe,
+            arch=arch,
+            expect_dll=True,
+            require_load_config=True,
+            require_guard_cf=True,
+        )
         ext_exports = set(ext_pe["exports"])
         missing_ext_exports = [sym for sym in EXPLORER_EXT_EXPORTS if sym not in ext_exports]
         if missing_ext_exports:
@@ -590,7 +624,7 @@ def run_self_test_mutations(unpacked: Path, arch: str, milestone: str) -> None:
             dll.write_bytes(bytes(raw))
             expect_fail(d_nx, f"T2-F05-03d/{dll_name}(NXCOMPAT/HIGHENTROPYVA)", "HIGHENTROPYVA")
 
-            # (e): clear GUARD_CF in DllCharacteristics (0x4000)
+            # (e): clear GUARD_CF in DllCharacteristics (0x4000) on Rust DLLs
             d_cfg = root / f"no-cfg-{dll_name}"
             shutil.copytree(unpacked, d_cfg)
             dll = d_cfg / dll_name
@@ -602,6 +636,18 @@ def run_self_test_mutations(unpacked: Path, arch: str, milestone: str) -> None:
             dll.write_bytes(bytes(raw))
             expect_fail(d_cfg, f"T2-F05-03e/{dll_name}(GUARD_CF)", "GUARD_CF")
 
+        # (f): setting GUARD_CF on .NET 10 Native AOT exe must be rejected
+        d_exe_cfg = root / "exe-with-cfg"
+        shutil.copytree(unpacked, d_exe_cfg)
+        exe = d_exe_cfg / "totaldrop-winui.exe"
+        pe = parse_pe32_plus(exe)
+        dc_off = pe["dll_chars_off"]
+        raw = bytearray(exe.read_bytes())
+        val = struct.unpack_from("<H", raw, dc_off)[0] | IMAGE_DLLCHARACTERISTICS_GUARD_CF
+        struct.pack_into("<H", raw, dc_off, val)
+        exe.write_bytes(bytes(raw))
+        expect_fail(d_exe_cfg, "T2-F05-03f/totaldrop-winui.exe(forbid GUARD_CF)", "GUARD_CF")
+
 
 def _build_synthetic_pe32_plus(
     *,
@@ -612,6 +658,7 @@ def _build_synthetic_pe32_plus(
     include_icons: bool,
     include_load_config: bool,
     include_cet: bool,
+    include_guard_cf: bool | None = None,
     icon_group_ids: tuple[int, ...] | list[int] | None = None,
     icon_group_id: int | None = None,
 ) -> bytes:
@@ -760,11 +807,12 @@ def _build_synthetic_pe32_plus(
 
     opt_off = e_lfanew + 24
     struct.pack_into("<H", headers, opt_off, IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+    guard_cf_enabled = is_dll if include_guard_cf is None else include_guard_cf
     dll_chars = (
         IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA
         | IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE
         | IMAGE_DLLCHARACTERISTICS_NX_COMPAT
-        | IMAGE_DLLCHARACTERISTICS_GUARD_CF
+        | (IMAGE_DLLCHARACTERISTICS_GUARD_CF if guard_cf_enabled else 0)
     )
     struct.pack_into("<H", headers, opt_off + 70, dll_chars)
     struct.pack_into("<I", headers, opt_off + 108, 16)
