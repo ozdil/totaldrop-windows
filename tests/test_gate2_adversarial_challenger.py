@@ -204,7 +204,7 @@ class TestPeHardeningCorruptedHeadersAndEdgeCases(unittest.TestCase):
         self.assertIn("expected PE32+ magic 0x020B", str(ctx.exception))
 
     def test_missing_guard_cf_rejected_across_all_binaries(self) -> None:
-        """Missing GUARD:CF (0x4000) must be caught and rejected on exe, ffi dll, and ext dll."""
+        """GUARD:CF (0x4000) must be forbidden on .NET Native AOT exe and required on Rust DLLs."""
         bundle_dir = self.tmp_path / "bundle-cfg"
         bundle_dir.mkdir()
         self._create_synthetic_bundle(bundle_dir)
@@ -212,13 +212,13 @@ class TestPeHardeningCorruptedHeadersAndEdgeCases(unittest.TestCase):
         # Baseline must pass
         verify_unpacked_dir(bundle_dir, arch="x64", milestone="M4")
 
-        # 1. Clear GUARD_CF on totaldrop-winui.exe
-        d_exe = self.tmp_path / "no-cfg-exe"
+        # 1. Setting GUARD_CF on .NET 10 Native AOT totaldrop-winui.exe must be rejected
+        d_exe = self.tmp_path / "cfg-on-exe"
         shutil.copytree(bundle_dir, d_exe)
         exe_path = d_exe / "totaldrop-winui.exe"
         pe = parse_pe32_plus(exe_path)
         raw = bytearray(exe_path.read_bytes())
-        dc_val = struct.unpack_from("<H", raw, pe["dll_chars_off"])[0] & ~IMAGE_DLLCHARACTERISTICS_GUARD_CF
+        dc_val = struct.unpack_from("<H", raw, pe["dll_chars_off"])[0] | IMAGE_DLLCHARACTERISTICS_GUARD_CF
         struct.pack_into("<H", raw, pe["dll_chars_off"], dc_val)
         exe_path.write_bytes(bytes(raw))
         with self.assertRaises(ValueError) as ctx:
