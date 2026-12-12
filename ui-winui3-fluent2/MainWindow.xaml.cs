@@ -38,11 +38,13 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly UISettings _uiSettings = new();
     private readonly AccessibilitySettings _accessibilitySettings = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcherQueue;
     private ThemeSettings? _themeSettings;
     private bool _subscribedColorValues;
     private bool _subscribedAdvancedEffects;
     private bool _subscribedAnimations;
     private bool _subscribedThemeSettings;
+    private int _themeRefreshQueued;
     private readonly SettingsStore _settingsStore = new();
     private string _lastPrimaryTag = "send";
     private bool _sendMarkRunning;
@@ -132,6 +134,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     public MainWindow()
     {
+        _dispatcherQueue = DispatcherQueue;
         _notificationService = new NotificationService(argument =>
         {
             if (_isClosed)
@@ -141,7 +144,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
             try
             {
-                DispatcherQueue.TryEnqueue(() =>
+                _dispatcherQueue.TryEnqueue(() =>
                 {
                     if (!_isClosed)
                     {
@@ -543,24 +546,37 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (IsHighContrast || !_uiSettings.AdvancedEffectsEnabled)
         {
-            SystemBackdrop = null;
+            if (SystemBackdrop is not null)
+                SystemBackdrop = null;
             ApplySolidFallbackBackground(useSolidFallback: true);
             return;
         }
 
         if (MicaController.IsSupported())
         {
-            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
+            if (SystemBackdrop is not MicaBackdrop)
+            {
+                SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
+            }
+
             ApplySolidFallbackBackground(useSolidFallback: false);
         }
         else if (DesktopAcrylicController.IsSupported())
         {
-            SystemBackdrop = new DesktopAcrylicBackdrop();
+            if (SystemBackdrop is not DesktopAcrylicBackdrop)
+            {
+                SystemBackdrop = new DesktopAcrylicBackdrop();
+            }
+
             ApplySolidFallbackBackground(useSolidFallback: false);
         }
         else
         {
-            SystemBackdrop = null;
+            if (SystemBackdrop is not null)
+            {
+                SystemBackdrop = null;
+            }
+
             ApplySolidFallbackBackground(useSolidFallback: true);
         }
     }
@@ -569,7 +585,11 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (!useSolidFallback)
         {
-            RootShellGrid.Background = new SolidColorBrush(Colors.Transparent);
+            if (RootShellGrid.Background is not SolidColorBrush existing || existing.Color != Colors.Transparent)
+            {
+                RootShellGrid.Background = new SolidColorBrush(Colors.Transparent);
+            }
+
             return;
         }
 
@@ -1403,40 +1423,60 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         RefreshTaskbarProgress();
     }
 
-    private void OnRootActualThemeChanged(FrameworkElement sender, object args)
-    {
-        if (!_isClosed)
-        {
-            ConfigureFluentBackdrop();
-            UpdateTitleBarCaptionColors();
-        }
-    }
-
-    private void OnSystemColorsChanged(UISettings sender, object args)
+    private void ScheduleThemeVisualRefresh()
     {
         if (_isClosed)
         {
             return;
         }
 
+        if (Interlocked.Exchange(ref _themeRefreshQueued, 1) != 0)
+        {
+            return;
+        }
+
         try
         {
-            DispatcherQueue.TryEnqueue(() =>
+            if (!_dispatcherQueue.TryEnqueue(() =>
             {
+                Interlocked.Exchange(ref _themeRefreshQueued, 0);
                 if (_isClosed)
                 {
                     return;
                 }
 
-                ConfigureFluentBackdrop();
-                UpdateTitleBarCaptionColors();
-                RefreshBrandMarkVisual();
-            });
+                try
+                {
+                    ConfigureFluentBackdrop();
+                    UpdateTitleBarCaptionColors();
+                    RefreshBrandMarkVisual();
+                }
+                catch (Exception)
+                {
+                    // Ignore transient WinUI/DWM errors during live OS theme transitions.
+                }
+            }))
+            {
+                Interlocked.Exchange(ref _themeRefreshQueued, 0);
+            }
         }
         catch (Exception)
         {
-            // Ignore shutdown races if the DispatcherQueue has already closed.
+            Interlocked.Exchange(ref _themeRefreshQueued, 0);
         }
+    }
+
+    private void OnRootActualThemeChanged(FrameworkElement sender, object args)
+    {
+        // Defer backdrop & caption updates off the synchronous ActualThemeChanged walk:
+        // replacing Window.SystemBackdrop synchronously inside Microsoft.UI.Xaml.dll's
+        // theme-change broadcast triggers a use-after-free (0xc0000005).
+        ScheduleThemeVisualRefresh();
+    }
+
+    private void OnSystemColorsChanged(UISettings sender, object args)
+    {
+        ScheduleThemeVisualRefresh();
     }
 
     private void OnSystemEffectsChanged(UISettings sender, object args)
@@ -1448,17 +1488,24 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         try
         {
-            DispatcherQueue.TryEnqueue(() =>
+            _dispatcherQueue.TryEnqueue(() =>
             {
                 if (_isClosed)
                 {
                     return;
                 }
 
-                ConfigureFluentBackdrop();
-                SyncRouterAnimationsEnabled();
-                RefreshBrandMarkVisual();
-                NotifyActivePageKoseAnimation();
+                try
+                {
+                    ConfigureFluentBackdrop();
+                    SyncRouterAnimationsEnabled();
+                    RefreshBrandMarkVisual();
+                    NotifyActivePageKoseAnimation();
+                }
+                catch (Exception)
+                {
+                    // Ignore transient WinUI/DWM errors during live OS effects transitions.
+                }
             });
         }
         catch (Exception)
@@ -1476,29 +1523,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OnThemeSettingsChanged(ThemeSettings sender, object args)
     {
-        if (_isClosed)
-        {
-            return;
-        }
-
-        try
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_isClosed)
-                {
-                    return;
-                }
-
-                ConfigureFluentBackdrop();
-                UpdateTitleBarCaptionColors();
-                RefreshBrandMarkVisual();
-            });
-        }
-        catch (Exception)
-        {
-            // Ignore shutdown races if the DispatcherQueue has already closed.
-        }
+        ScheduleThemeVisualRefresh();
     }
 
     /// <summary>
@@ -1513,42 +1538,49 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        nint hwnd = WindowNative.GetWindowHandle(this);
-        AppWindow appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
-        AppWindowTitleBar titleBar = appWindow.TitleBar;
-
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-
-        if (IsHighContrast)
+        try
         {
-            Color windowText = _uiSettings.UIElementColor(UIElementType.WindowText);
-            Color highlight = _uiSettings.UIElementColor(UIElementType.Highlight);
-            Color highlightText = _uiSettings.UIElementColor(UIElementType.HighlightText);
-            Color grayText = _uiSettings.UIElementColor(UIElementType.GrayText);
-            titleBar.ButtonForegroundColor = windowText;
-            titleBar.ButtonInactiveForegroundColor = grayText;
-            titleBar.ButtonHoverForegroundColor = highlightText;
-            titleBar.ButtonHoverBackgroundColor = highlight;
-            titleBar.ButtonPressedForegroundColor = highlightText;
-            titleBar.ButtonPressedBackgroundColor = highlight;
-            return;
-        }
+            AppWindow appWindow = _appWindow
+                ?? AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this)));
+            AppWindowTitleBar titleBar = appWindow.TitleBar;
 
-        bool isDark = RootShellGrid.ActualTheme == ElementTheme.Dark;
-        Color fg = isDark ? Colors.White : Colors.Black;
-        titleBar.ButtonForegroundColor = fg;
-        titleBar.ButtonInactiveForegroundColor = isDark
-            ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0x99, 0x00, 0x00, 0x00);
-        titleBar.ButtonHoverForegroundColor = fg;
-        titleBar.ButtonHoverBackgroundColor = isDark
-            ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0x0B, 0x00, 0x00, 0x00);
-        titleBar.ButtonPressedForegroundColor = fg;
-        titleBar.ButtonPressedBackgroundColor = isDark
-            ? Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0x14, 0x00, 0x00, 0x00);
+            titleBar.ButtonBackgroundColor = Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+
+            if (IsHighContrast)
+            {
+                Color windowText = _uiSettings.UIElementColor(UIElementType.WindowText);
+                Color highlight = _uiSettings.UIElementColor(UIElementType.Highlight);
+                Color highlightText = _uiSettings.UIElementColor(UIElementType.HighlightText);
+                Color grayText = _uiSettings.UIElementColor(UIElementType.GrayText);
+                titleBar.ButtonForegroundColor = windowText;
+                titleBar.ButtonInactiveForegroundColor = grayText;
+                titleBar.ButtonHoverForegroundColor = highlightText;
+                titleBar.ButtonHoverBackgroundColor = highlight;
+                titleBar.ButtonPressedForegroundColor = highlightText;
+                titleBar.ButtonPressedBackgroundColor = highlight;
+                return;
+            }
+
+            bool isDark = RootShellGrid.ActualTheme == ElementTheme.Dark;
+            Color fg = isDark ? Colors.White : Colors.Black;
+            titleBar.ButtonForegroundColor = fg;
+            titleBar.ButtonInactiveForegroundColor = isDark
+                ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0x99, 0x00, 0x00, 0x00);
+            titleBar.ButtonHoverForegroundColor = fg;
+            titleBar.ButtonHoverBackgroundColor = isDark
+                ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0x0B, 0x00, 0x00, 0x00);
+            titleBar.ButtonPressedForegroundColor = fg;
+            titleBar.ButtonPressedBackgroundColor = isDark
+                ? Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0x14, 0x00, 0x00, 0x00);
+        }
+        catch (Exception)
+        {
+            // Ignore transient DWM caption color errors during theme switches or teardown.
+        }
     }
 
     private void NavigateContentFrame(Type pageType, object parameter)
