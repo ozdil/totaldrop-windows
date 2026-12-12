@@ -374,11 +374,26 @@ class TestGate1LiveImplementationAudit(unittest.TestCase):
             self.assertIn("/GUARD:CF", cfg_text, f"{target_cfg} missing /GUARD:CF")
 
         # 1b. MainWindow.xaml.cs uses WinAppSDK ThemeSettings instead of UWP AccessibilitySettings.HighContrastChanged
+        #     and defers idempotent SystemBackdrop updates off synchronous ActualThemeChanged walks (preventing
+        #     Microsoft.UI.Xaml.dll 0xc0000005 use-after-free during live Light<->Dark theme transitions).
         mw_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
         self.assertIn("ThemeSettings.CreateForWindowId", mw_cs, "MainWindow.xaml.cs must use WinAppSDK ThemeSettings")
         self.assertIsNone(
             re.search(r"HighContrastChanged\s*[+-]=", mw_cs),
             "MainWindow.xaml.cs must not subscribe to UWP HighContrastChanged",
+        )
+        self.assertIn("SystemBackdrop is not MicaBackdrop", mw_cs, "ConfigureFluentBackdrop must not recreate active MicaBackdrop")
+        self.assertIn("ScheduleThemeVisualRefresh", mw_cs, "MainWindow.xaml.cs must coalesce/defer live theme refreshes")
+        on_actual_theme_match = re.search(
+            r"private\s+void\s+OnRootActualThemeChanged\s*\([^)]*\)\s*\{([^}]*)\}",
+            mw_cs,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(on_actual_theme_match, "OnRootActualThemeChanged handler missing")
+        self.assertNotIn(
+            "ConfigureFluentBackdrop(",
+            on_actual_theme_match.group(1),
+            "OnRootActualThemeChanged must not mutate Window.SystemBackdrop synchronously",
         )
 
         # 2. app.manifest hardening
