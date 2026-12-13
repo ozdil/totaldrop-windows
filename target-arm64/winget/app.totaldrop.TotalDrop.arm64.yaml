@@ -22,7 +22,7 @@ ShortDescription: Send files straight to another device, end-to-end encrypted
 Description: >-
   TotalDrop sends files and folders from one device to another, end-to-end
   encrypted with CPace, QUIC, Noise XXpsk3 + ML-KEM-768, and BLAKE3-verified
-  STREAM chunks. Native ARM64 build for Windows 11 Home & Pro on ARM64
+  STREAM chunks. Native ARM64 build for Windows 11 on ARM64
   (all Qualcomm Snapdragon series and NVIDIA N1/N1X).
 Moniker: totaldrop
 Tags:

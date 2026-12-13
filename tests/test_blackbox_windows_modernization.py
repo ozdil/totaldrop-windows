@@ -145,7 +145,13 @@ class TestSendToLocalizationConsistency(unittest.TestCase):
         self.assertTrue(self.locales_json.is_file(), f"Missing {self.locales_json}")
 
         locales_data = json.loads(self.locales_json.read_text(encoding="utf-8"))
-        json_locales = set(locales_data.keys() if isinstance(locales_data, dict) else locales_data)
+        self.assertEqual(locales_data.get("localeCount"), 35)
+        json_locales = {entry["tag"] for entry in locales_data["locales"]}
+        self.assertEqual(
+            json_locales,
+            set(EXPECTED_35_LOCALES),
+            "Strings/locales.json tags do not match EXPECTED_35_LOCALES",
+        )
 
         present_locales = {d.name for d in self.strings_dir.iterdir() if d.is_dir()}
         self.assertEqual(len(present_locales), 35, f"Expected 35 locales, found {len(present_locales)}")

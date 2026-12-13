@@ -25,8 +25,8 @@
 //!   (`ndjson`) `WinUiBridgeMessage` snapshots.
 //! - [`session`]: Projects [`totaldrop_core`] options, async send/receive
 //!   preparation with [`WindowsCancellationToken`], progress events, errors,
-//!   and `Kose` mark motion rules (`UISettings.AnimationsEnabled`) for WinUI 3
-//!   `x:Bind` view models.
+//!   and `Beam Drop` / `Beam Pulse` motion rules (ADR 0030,
+//!   `UISettings.AnimationsEnabled`) for WinUI 3 `x:Bind` view models.
 
 pub mod activation;
 pub mod ipc_router;

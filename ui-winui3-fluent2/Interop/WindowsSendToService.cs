@@ -171,13 +171,26 @@ public static unsafe partial class WindowsSendToService
         string stableIconDirectory,
         out string stableIconPath)
     {
-        stableIconPath = Path.Combine(stableIconDirectory, "TotalDrop.ico");
+        stableIconPath = string.Empty;
         string? tempPath = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(stableIconDirectory)
-                || IsPathReparsePoint(sourceIconPath)
-                || IsPathReparsePoint(stableIconDirectory))
+            if (string.IsNullOrWhiteSpace(stableIconDirectory))
+            {
+                return false;
+            }
+
+            string normalizedStableDir = Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(stableIconDirectory));
+            string? parentDir = Path.GetDirectoryName(normalizedStableDir);
+            stableIconPath = Path.Combine(normalizedStableDir, "TotalDrop.ico");
+
+            if (IsPathReparsePoint(sourceIconPath)
+                || (!string.IsNullOrEmpty(parentDir) && (IsPathReparsePoint(parentDir) || File.Exists(parentDir)))
+                || IsPathReparsePoint(normalizedStableDir)
+                || File.Exists(normalizedStableDir)
+                || IsPathReparsePoint(stableIconPath)
+                || Directory.Exists(stableIconPath))
             {
                 return false;
             }
@@ -188,14 +201,11 @@ public static unsafe partial class WindowsSendToService
                 return false;
             }
 
-            if (File.Exists(stableIconDirectory))
-            {
-                return false;
-            }
-
-            Directory.CreateDirectory(stableIconDirectory);
-            if (IsPathReparsePoint(stableIconDirectory)
-                || (File.Exists(stableIconPath) && IsPathReparsePoint(stableIconPath)))
+            Directory.CreateDirectory(normalizedStableDir);
+            if ((!string.IsNullOrEmpty(parentDir) && IsPathReparsePoint(parentDir))
+                || IsPathReparsePoint(normalizedStableDir)
+                || IsPathReparsePoint(stableIconPath)
+                || Directory.Exists(stableIconPath))
             {
                 return false;
             }
@@ -211,7 +221,7 @@ public static unsafe partial class WindowsSendToService
                 }
             }
 
-            tempPath = Path.Combine(stableIconDirectory, $"TotalDrop.{Guid.NewGuid():N}.ico.tmp");
+            tempPath = Path.Combine(normalizedStableDir, $"TotalDrop.{Guid.NewGuid():N}.ico.tmp");
             using (FileStream fs = new(
                        tempPath,
                        FileMode.CreateNew,
@@ -224,8 +234,10 @@ public static unsafe partial class WindowsSendToService
                 fs.Flush(flushToDisk: true);
             }
 
-            if (IsPathReparsePoint(stableIconDirectory)
-                || (File.Exists(stableIconPath) && IsPathReparsePoint(stableIconPath)))
+            if ((!string.IsNullOrEmpty(parentDir) && IsPathReparsePoint(parentDir))
+                || IsPathReparsePoint(normalizedStableDir)
+                || IsPathReparsePoint(stableIconPath)
+                || Directory.Exists(stableIconPath))
             {
                 TryDeleteSilently(tempPath);
                 return false;
@@ -247,20 +259,25 @@ public static unsafe partial class WindowsSendToService
 
     private static bool IsPathReparsePoint(string path)
     {
-        if (!Path.Exists(path))
+        if (string.IsNullOrWhiteSpace(path))
         {
             return false;
         }
 
-        FileAttributes attrs = File.GetAttributes(path);
-        if ((attrs & FileAttributes.ReparsePoint) != 0)
+        string trimmed = Path.TrimEndingDirectorySeparator(path);
+        if (new FileInfo(trimmed).LinkTarget is not null
+            || new DirectoryInfo(trimmed).LinkTarget is not null)
         {
             return true;
         }
 
-        return (attrs & FileAttributes.Directory) != 0
-            ? new DirectoryInfo(path).LinkTarget is not null
-            : new FileInfo(path).LinkTarget is not null;
+        if (!Path.Exists(trimmed))
+        {
+            return false;
+        }
+
+        FileAttributes attrs = File.GetAttributes(trimmed);
+        return (attrs & FileAttributes.ReparsePoint) != 0;
     }
 
     private static void TryDeleteSilently(string path)
@@ -349,13 +366,11 @@ public static unsafe partial class WindowsSendToService
             sb.Append(encoded[..written]);
         }
 
-        string clean = sb.ToString().Trim();
+        string clean = sb.ToString().Trim().TrimEnd('.', ' ');
         while (clean.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
         {
-            clean = clean[..^4].Trim();
+            clean = clean[..^4].Trim().TrimEnd('.', ' ');
         }
-
-        clean = clean.TrimEnd('.', ' ');
         if (string.IsNullOrWhiteSpace(clean))
         {
             return FallbackVerbName;

@@ -159,7 +159,7 @@ Because Individual Microsoft Partner Center accounts cannot attach a Microsoft E
 6. **Submission options (Notes for certification):**
    - Paste the complete prepared text from [docs/store-certification-notes.md](store-certification-notes.md) covering `rescap:runFullTrust`, `desktop2:FirewallRules`, zero-account reviewer test steps, and the explicit no-self-updater statement.
 7. **Package Flights closed testing -> Public promotion:**
-   - Submit Flight #1 to a named Partner Center Customer Group of Microsoft Account (MSA) testers covering Windows 11 Home & Pro on `x64` and Windows 11 `ARM64` (all Qualcomm Snapdragon series including 7c/8cx/SQ/X/X2 and NVIDIA N1/N1X) devices.
+   - Submit Flight #1 to a named Partner Center Customer Group of Microsoft Account (MSA) testers covering Windows 11 `x64` and Windows 11 `ARM64` (all Qualcomm Snapdragon series including 7c/8cx/SQ/X/X2 and NVIDIA N1/N1X) devices.
    - Expect up to 3 business days for certification review on `runFullTrust` submissions.
    - Verify clean Store install, File Explorer `"Send with TotalDrop"` context menu, Share Target, `totaldrop://` protocol, Send/Receive file + text transfers, Toast notifications, wake lock (`powercfg /requests`), Private-network firewall rule creation + clean uninstall removal, and Windows Store update transition (`1.0.1.0` -> `1.0.2.0`).
    - Promote the certified `.msixupload` to Public release and confirm `winget install --source msstore <9N...>` installs the Store package cleanly on both `x64` and `ARM64`.

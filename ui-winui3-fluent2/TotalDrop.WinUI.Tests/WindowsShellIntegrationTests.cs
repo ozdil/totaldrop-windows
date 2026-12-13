@@ -1063,6 +1063,26 @@ public sealed class WindowsShellIntegrationTests
             WindowsSendToService.FallbackVerbName,
             WindowsSendToService.SanitizeShortcutVerb("\u202E\u2066\u2069\u200E\u200F"));
 
+        // Trailing dots/spaces after .lnk must be stripped before/during suffix stripping
+        // so double-extension .lnk.lnk shortcuts cannot be produced.
+        string[] trailingDotLnkInputs =
+        [
+            "Send with TotalDrop.lnk.",
+            "Send with TotalDrop.lnk .",
+            "Send with TotalDrop.lnk..lnk.",
+            "Send with TotalDrop.lnk\u202E.",
+        ];
+        foreach (string trailingDotInput in trailingDotLnkInputs)
+        {
+            Assert.Equal(
+                "Send with TotalDrop",
+                WindowsSendToService.SanitizeShortcutVerb(trailingDotInput));
+        }
+
+        Assert.Equal(
+            WindowsSendToService.FallbackVerbName,
+            WindowsSendToService.SanitizeShortcutVerb(".lnk."));
+
         // Every canonical 35-locale desktopSendWith string survives sanitization intact.
         string appVersion = WindowsSendToService.ResolveAppVersion();
         foreach (string locale in Canonical35Locales)
@@ -1148,6 +1168,69 @@ public sealed class WindowsShellIntegrationTests
             packagedIconPathOverride: packagedIcon,
             stableIconDirectoryOverride: blockedStableDir);
         Assert.Equal(packagedIcon, fallbackIcon);
+    }
+
+    [Fact(DisplayName = "SendTo integration: ResolveIconLocation refuses parent directory symlink and directory/dangling icon symlink")]
+    public void WindowsSendToService_ResolveIconLocation_RefusesParentAndTargetSymlinks()
+    {
+        using TempDir tmp = new("sendto-stable-icon-symlinks");
+        string packagedDir = Path.Combine(tmp.Path, "WindowsApps_0.1.1.0");
+        Directory.CreateDirectory(packagedDir);
+
+        string packagedIcon = Path.Combine(packagedDir, "TotalDrop.ico");
+        byte[] iconBytes = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x42, 0x43];
+        File.WriteAllBytes(packagedIcon, iconBytes);
+        string targetExe = Path.Combine(tmp.Path, "totaldrop.exe");
+
+        // C1-1: Pre-placed symlink at parent TotalDrop directory must be refused before creating Icons/.
+        string parentVictimDir = Path.Combine(tmp.Path, "parent-victim");
+        Directory.CreateDirectory(parentVictimDir);
+        string totalDropLink = Path.Combine(tmp.Path, "TotalDrop");
+        if (TryCreateSymlink(() => Directory.CreateSymbolicLink(totalDropLink, parentVictimDir)))
+        {
+            string nestedStableDir = Path.Combine(totalDropLink, "Icons");
+            string resolved = WindowsSendToService.ResolveIconLocation(
+                targetPath: targetExe,
+                packagedIconPathOverride: packagedIcon,
+                stableIconDirectoryOverride: nestedStableDir);
+            Assert.Equal(packagedIcon, resolved);
+            Assert.Empty(Directory.GetFileSystemEntries(parentVictimDir));
+        }
+
+        // C1-2: Pre-placed directory symlink at TotalDrop.ico must be refused and preserved untouched.
+        string stableDirForDirLink = Path.Combine(tmp.Path, "StableWithDirLink");
+        Directory.CreateDirectory(stableDirForDirLink);
+        string dirLinkVictim = Path.Combine(tmp.Path, "dir-link-victim");
+        Directory.CreateDirectory(dirLinkVictim);
+        string stableIconDirLink = Path.Combine(stableDirForDirLink, "TotalDrop.ico");
+        if (TryCreateSymlink(() => Directory.CreateSymbolicLink(stableIconDirLink, dirLinkVictim)))
+        {
+            string resolved = WindowsSendToService.ResolveIconLocation(
+                targetPath: targetExe,
+                packagedIconPathOverride: packagedIcon,
+                stableIconDirectoryOverride: stableDirForDirLink);
+            Assert.Equal(packagedIcon, resolved);
+            Assert.NotNull(new DirectoryInfo(stableIconDirLink).LinkTarget);
+            Assert.Empty(Directory.GetFileSystemEntries(dirLinkVictim));
+            Assert.Empty(Directory.GetFiles(stableDirForDirLink, "*.tmp"));
+        }
+
+        // C1-2 (dangling file symlink): Dangling symlink at TotalDrop.ico must also be refused untouched.
+        string stableDirForDanglingLink = Path.Combine(tmp.Path, "StableWithDanglingLink");
+        Directory.CreateDirectory(stableDirForDanglingLink);
+        string danglingTarget = Path.Combine(tmp.Path, "nonexistent-target.ico");
+        string stableIconDanglingLink = Path.Combine(stableDirForDanglingLink, "TotalDrop.ico");
+        if (TryCreateSymlink(() => File.CreateSymbolicLink(stableIconDanglingLink, danglingTarget)))
+        {
+            string resolved = WindowsSendToService.ResolveIconLocation(
+                targetPath: targetExe,
+                packagedIconPathOverride: packagedIcon,
+                stableIconDirectoryOverride: stableDirForDanglingLink);
+            Assert.Equal(packagedIcon, resolved);
+            Assert.NotNull(new FileInfo(stableIconDanglingLink).LinkTarget);
+            Assert.False(File.Exists(danglingTarget));
+            Assert.Empty(Directory.GetFiles(stableDirForDanglingLink, "*.tmp"));
+        }
     }
 
     [Fact(DisplayName = "SendTo integration: SyncAsync executes off caller thread cleanly")]
