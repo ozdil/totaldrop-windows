@@ -356,16 +356,16 @@ pub enum WinUiBridgeMessage {
     /// Localized transfer error banner preserving English technical diagnostics
     /// (`ADR 0019`).
     TransferFailed(LocalizedTransferError),
-    /// TotalDrop `Kose` brand mark motion and theme color snapshot gated by
-    /// `UISettings.AnimationsEnabled` (`ADR 0016`, `totaldrop-core/docs/design.md`).
+    /// TotalDrop Beam Drop brand mark motion and theme color snapshot gated by
+    /// `UISettings.AnimationsEnabled` (`ADR 0016`, `ADR 0030`, `totaldrop-core/docs/design.md`).
     MarkAnimationState {
-        /// Whether the 3.2-second 4-quarter rotation animation should run.
+        /// Whether the 2.4-second Beam Pulse animation should run.
         animate: bool,
         /// Brand mark fill hex on light surfaces (Obsidian Ink `#14161D`, ADR 0030).
         hex_light: String,
         /// Brand mark fill hex on dark surfaces (Chalk White `#F2F4F8`, ADR 0030).
         hex_dark: String,
-        /// Full 4-quarter cycle duration in milliseconds (`3200`).
+        /// Full Beam Pulse cycle duration in milliseconds (`2400`).
         cycle_ms: u32,
     },
 }

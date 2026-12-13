@@ -4,12 +4,12 @@
 
 """Independent Black-Box Acceptance and Regression Test Suite for TotalDrop Windows Modernization.
 
-Validates the full set of contracts established in ORIGINAL_REQUEST.md and SPEC.md:
-1. PE Hardening, static CRT, and Application Manifest contracts (R1).
-2. 35-Language SendTo Localization consistency, filename safety, and sweep cleanup protocol (R2).
-3. Dual-Theme Icon lookup logic (Light ID 101, Dark ID 102) and resource scripts (R2).
+Validates the full set of Windows 11 modernization contracts (ADR 0016, ADR 0030):
+1. PE Hardening, static CRT, and Application Manifest contracts.
+2. 35-Language SendTo Localization consistency, filename safety, and sweep cleanup protocol.
+3. Dual-Theme Icon lookup logic (Light ID 101, Dark ID 102) and resource scripts.
 4. ADR 0030 Monochrome Ink tokens, Beam Drop geometry, 0° rotation, FlowDirection LeftToRight,
-   2.4s pulse motion, zero Köşe violet colors, and zero hardcoded card brushes (R3).
+   2.4s pulse motion, zero Köşe violet colors, and zero hardcoded card brushes.
 
 Supports:
   - Standard mode (acceptance & invariant tests): python3 test_blackbox_windows_modernization.py
@@ -31,11 +31,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOTALDROP_WINDOWS_ROOT = REPO_ROOT
-TOTALDROP_CORE_ROOT = REPO_ROOT.parent / "totaldrop-core"
-TOTALDROP_CLI_ROOT = REPO_ROOT.parent / "totaldrop-cli-bsd"
 
 # ---------------------------------------------------------------------------
-# Constants from ORIGINAL_REQUEST.md & SPEC.md
+# Canonical Windows 11 Modernization Constants (ADR 0016 & ADR 0030)
 # ---------------------------------------------------------------------------
 
 KOSE_VIOLET_HEXES: tuple[str, ...] = (
@@ -221,34 +219,33 @@ class TestSendToLocalizationConsistency(unittest.TestCase):
             self.assertGreater(len(shortcut_name), 5)
 
     def test_multi_locale_send_to_cleanup_sweep_protocol(self) -> None:
-        """Simulates SendTo directory sweep identifying all 35 localized TotalDrop shortcut variants."""
-        all_shortcut_names: set[str] = set()
+        """Verifies WindowsSendToService.cs implements 35-locale sweep, caching, sanitization, and create-before-sweep."""
+        svc_path = TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Interop" / "WindowsSendToService.cs"
+        self.assertTrue(svc_path.is_file(), f"Missing {svc_path}")
+        svc = svc_path.read_text(encoding="utf-8")
+
+        # All 35 canonical locales must be registered in Canonical35Locales.
         for loc in EXPECTED_35_LOCALES:
-            resw_file = self.strings_dir / loc / "Resources.resw"
-            tree = ET.parse(resw_file)
-            for d in tree.getroot().findall("data"):
-                if d.attrib.get("name") == "desktopSendWith":
-                    val = d.find("value").text.strip()
-                    all_shortcut_names.add(f"{val}.lnk")
-                    break
+            self.assertIn(f'"{loc}"', svc, f"WindowsSendToService.cs missing locale {loc!r}")
 
-        sample_sendto_files = [
-            "Send with TotalDrop.lnk",
-            "Mit TotalDrop senden.lnk",
-            "TotalDrop ile gönder.lnk",
-            "Send to Bluetooth device.lnk",
-            "Mail recipient.lnk",
-            "Documents.lnk",
-            "Compressed (zipped) folder.lnk",
-        ]
+        # Must cache 35-locale names, resolve app version dynamically, strip UnicodeCategory.Format,
+        # check DOS stems before first dot, stage stable icon under TotalDrop\Icons, and create before sweeping.
+        self.assertIn("_cached35LocalizedShortcutNames", svc)
+        self.assertIn("ResolveAppVersion()", svc)
+        self.assertNotIn('"0.1.0-beta.1"', svc, "WindowsSendToService.cs must not hardcode app version")
+        self.assertIn("UnicodeCategory.Format", svc)
+        self.assertIn("IndexOf('.')", svc)
+        self.assertIn("TryStageStableIcon", svc)
+        self.assertIn("excludeFileName: shortcutName", svc)
 
-        to_remove = [f for f in sample_sendto_files if f in all_shortcut_names or "TotalDrop" in f]
-        self.assertIn("Send with TotalDrop.lnk", to_remove)
-        self.assertIn("Mit TotalDrop senden.lnk", to_remove)
-        self.assertIn("TotalDrop ile gönder.lnk", to_remove)
-        self.assertNotIn("Send to Bluetooth device.lnk", to_remove)
-        self.assertNotIn("Mail recipient.lnk", to_remove)
-        self.assertNotIn("Documents.lnk", to_remove)
+        # Verify CreateShortcut runs before SweepAndCleanSendToFolderCore in SyncCore.
+        sync_match = re.search(r"private\s+static\s+bool\s+SyncCore\s*\([^)]*\)\s*\{(.+?)\n    \}", svc, re.DOTALL)
+        self.assertIsNotNone(sync_match, "SyncCore method missing in WindowsSendToService.cs")
+        sync_body = sync_match.group(1)
+        create_idx = sync_body.find("CreateShortcut(")
+        sweep_idx = sync_body.find("SweepAndCleanSendToFolderCore(dir, excludeFileName: shortcutName")
+        self.assertGreater(create_idx, 0, "SyncCore must call CreateShortcut")
+        self.assertGreater(sweep_idx, create_idx, "SyncCore must sweep stale shortcuts only after CreateShortcut succeeds")
 
 
 # ---------------------------------------------------------------------------
@@ -256,37 +253,37 @@ class TestSendToLocalizationConsistency(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestDualThemeIconLookup(unittest.TestCase):
-    """Validates R2: Dual-theme icon lookup logic (AppsUseLightTheme -> 101 vs 102)."""
+    """Validates Dual-theme icon lookup logic (AppsUseLightTheme -> 101 vs 102) in Rust and C# sources."""
 
     def test_dual_theme_registry_specification_contract(self) -> None:
-        """Tests the dual-theme registry dispatch logic."""
-        def resolve_icon_resource_id(apps_use_light_theme: int | None) -> int:
-            """Contract from SPEC.md Section 1.1 & 3.1."""
-            if apps_use_light_theme == 0:
-                return 102  # Dark mode
-            return 101  # Light mode (1 or missing key fallback)
+        """Verifies actual Rust explorer-ext and C# SendTo implementations encode 101 (Light) / 102 (Dark)."""
+        lib_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-explorer-ext" / "src" / "lib.rs").read_text(encoding="utf-8")
+        com_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-explorer-ext" / "src" / "com.rs").read_text(encoding="utf-8")
+        svc_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Interop" / "WindowsSendToService.cs").read_text(encoding="utf-8")
 
-        self.assertEqual(resolve_icon_resource_id(1), 101, "Light mode should return 101")
-        self.assertEqual(resolve_icon_resource_id(0), 102, "Dark mode should return 102")
-        self.assertEqual(resolve_icon_resource_id(None), 101, "Missing registry key should default to 101")
-
-        dll_path = r"C:\Program Files\TotalDrop\totaldrop_explorer_ext.dll"
-        icon_spec_light = f"{dll_path},-101"
-        icon_spec_dark = f"{dll_path},-102"
-        self.assertTrue(icon_spec_light.endswith(",-101"))
-        self.assertTrue(icon_spec_dark.endswith(",-102"))
+        self.assertIn("pub const ICON_RESOURCE_ID_LIGHT: i32 = 101;", lib_rs)
+        self.assertIn("pub const ICON_RESOURCE_ID_DARK: i32 = 102;", lib_rs)
+        self.assertIn("resolve_icon_resource_id(Some(1)), 101", lib_rs)
+        self.assertIn("resolve_icon_resource_id(Some(0)), 102", lib_rs)
+        self.assertIn("resolve_icon_resource_id(None), 101", lib_rs)
+        self.assertIn("AppsUseLightTheme", com_rs)
+        self.assertIn("appsUseLightTheme == 0 ? 102 : 101", svc_cs)
 
     def test_explorer_ext_resource_script_declarations(self) -> None:
-        """Checks explorer_ext.rc defines icon resource IDs."""
+        """Checks explorer_ext.rc defines both light (101) and dark (102) icon resource IDs."""
         rc_path = TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-explorer-ext" / "resources" / "explorer_ext.rc"
         self.assertTrue(rc_path.is_file(), f"Missing {rc_path}")
         content = rc_path.read_text(encoding="utf-8")
-        self.assertIn("101 ICON", content, "101 ICON resource declaration missing")
+        self.assertIn('101 ICON "TotalDrop-Light.ico"', content, "101 ICON resource declaration missing")
+        self.assertIn('102 ICON "TotalDrop-Dark.ico"', content, "102 ICON resource declaration missing")
 
     def test_dual_theme_ico_files_exist_or_renderable(self) -> None:
-        """render-windows-assets.py exists and defines asset generation pipeline."""
+        """render-windows-assets.py exists and defines both TotalDrop-Light.ico and TotalDrop-Dark.ico."""
         renderer = TOTALDROP_WINDOWS_ROOT / "tools" / "render-windows-assets.py"
         self.assertTrue(renderer.is_file(), f"Missing {renderer}")
+        content = renderer.read_text(encoding="utf-8")
+        self.assertIn("TotalDrop-Light.ico", content)
+        self.assertIn("TotalDrop-Dark.ico", content)
 
 
 # ---------------------------------------------------------------------------
@@ -294,58 +291,52 @@ class TestDualThemeIconLookup(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestAdr0030MonochromeInkAndBeamDrop(unittest.TestCase):
-    """Validates R3: ADR 0030 Monochrome Ink tokens, Beam Drop geometry, and Fluent 2 card brushes."""
+    """Validates ADR 0030 Monochrome Ink tokens, Beam Drop geometry, and Fluent 2 card brushes in actual sources."""
 
     def test_beam_drop_path_string_constants(self) -> None:
-        """Validates canonical ADR 0030 Beam Drop path data syntax and point topology."""
-        self.assertTrue(ADR0030_BEAM_DROP_PATH.startswith("M56.00 13.00L77.39 34.39"))
-        self.assertTrue(ADR0030_BEAM_DROP_PATH.endswith("Z"))
-        self.assertTrue(ADR0030_DONE_DROPLET_PATH.startswith("M56.00 13.00L80.75 37.75"))
-        self.assertEqual(ADR0030_DONE_CHECK_PATH, "M41 63L52 74L72 52")
+        """Validates canonical ADR 0030 Beam Drop path data in App.xaml."""
+        app_xaml = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "App.xaml").read_text(encoding="utf-8")
+        self.assertIn(ADR0030_BEAM_DROP_PATH, app_xaml)
+        self.assertIn(ADR0030_DONE_DROPLET_PATH, app_xaml)
+        self.assertIn(ADR0030_DONE_CHECK_PATH, app_xaml)
 
     def test_palette_token_specifications(self) -> None:
-        """Monochrome Ink palette tokens: Obsidian Ink #14161D, Chalk White #F2F4F8."""
-        self.assertEqual(ADR0030_OBSIDIAN_INK.upper(), "#14161D")
-        self.assertEqual(ADR0030_CHALK_WHITE.upper(), "#F2F4F8")
+        """Monochrome Ink palette tokens in Rust bridge and App.xaml match ADR 0030."""
+        session_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-windows-bridge" / "src" / "session.rs").read_text(encoding="utf-8")
+        app_xaml = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "App.xaml").read_text(encoding="utf-8")
+        self.assertIn(f'"{ADR0030_OBSIDIAN_INK}"', session_rs)
+        self.assertIn(f'"{ADR0030_CHALK_WHITE}"', session_rs)
+        self.assertIn(f'Color="{ADR0030_OBSIDIAN_INK}"', app_xaml)
+        self.assertIn(f'Color="{ADR0030_CHALK_WHITE}"', app_xaml)
 
-    def test_legacy_kose_violet_rejection_logic(self) -> None:
-        """Ensures forbidden Köşe hex scanner catches any inadvertent violet color re-introduction."""
-        sample_clean_xaml = """
-        <ResourceDictionary>
-            <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#14161D" />
-            <SolidColorBrush x:Key="TotalDropMarkDarkBrush" Color="#F2F4F8" />
-        </ResourceDictionary>
-        """
-        sample_dirty_xaml = """
-        <ResourceDictionary>
-            <SolidColorBrush x:Key="TotalDropMarkBrush" Color="#6D4AE0" />
-        </ResourceDictionary>
-        """
-        for violet in KOSE_VIOLET_HEXES:
-            self.assertNotIn(violet.lower(), sample_clean_xaml.lower())
-        self.assertTrue(any(v.lower() in sample_dirty_xaml.lower() for v in KOSE_VIOLET_HEXES))
+    def test_legacy_kose_violet_absent_across_winui_xaml(self) -> None:
+        """All XAML files under ui-winui3-fluent2 contain zero legacy Köşe violet hex codes."""
+        ui_dir = TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2"
+        xaml_files = list(ui_dir.rglob("*.xaml"))
+        self.assertGreater(len(xaml_files), 0)
+        for xaml_file in xaml_files:
+            content_lower = xaml_file.read_text(encoding="utf-8").lower()
+            for violet in KOSE_VIOLET_HEXES:
+                self.assertNotIn(violet.lower(), content_lower, f"{xaml_file.name} contains forbidden violet {violet}")
 
     def test_beam_drop_orientation_and_motion_rules(self) -> None:
-        """Rules: 0° rotation (never rotated), FlowDirection LeftToRight, 2.4s pulse."""
-        viewbox = "0 0 112 112"
-        self.assertEqual(viewbox, "0 0 112 112")
-        flow_dir = "LeftToRight"
-        self.assertEqual(flow_dir, "LeftToRight")
-        pulse_duration_seconds = 2.4
-        self.assertEqual(pulse_duration_seconds, 2.4)
+        """Rules: 0° rotation, FlowDirection LeftToRight, 2.4s Beam Pulse across XAML and Rust bridge."""
+        session_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-windows-bridge" / "src" / "session.rs").read_text(encoding="utf-8")
+        main_xaml = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "MainWindow.xaml").read_text(encoding="utf-8")
+        self.assertIn("MARK_CYCLE_MS: u32 = 2400;", session_rs)
+        self.assertIn('Width="112" Height="112"', main_xaml)
+        self.assertIn('FlowDirection="LeftToRight"', main_xaml)
+        self.assertIn('Duration="0:0:2.4"', main_xaml)
+        self.assertNotIn("RotateTransform", main_xaml)
 
     def test_card_brush_modernization_rules(self) -> None:
-        """Rejection of TotalDropCardBackgroundBrush / TotalDropCardStrokeBrush in favor of Fluent 2."""
-        sample_modern_card = """
-        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                CornerRadius="8" Padding="16">
-        </Border>
-        """
-        for legacy in LEGACY_CARD_BRUSHES:
-            self.assertNotIn(legacy, sample_modern_card)
-        self.assertIn(FLUENT2_CARD_BACKGROUND_BRUSH, sample_modern_card)
-        self.assertIn(FLUENT2_CARD_STROKE_BRUSH, sample_modern_card)
+        """All Settings/Send/Receive views use Fluent 2 card brushes with zero legacy custom card brushes."""
+        for view_name in ("SettingsPage.xaml", "SendPage.xaml", "ReceivePage.xaml"):
+            content = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Views" / view_name).read_text(encoding="utf-8")
+            for legacy in LEGACY_CARD_BRUSHES:
+                self.assertNotIn(legacy, content, f"{view_name} still uses legacy {legacy}")
+            self.assertIn(FLUENT2_CARD_BACKGROUND_BRUSH, content, f"{view_name} missing {FLUENT2_CARD_BACKGROUND_BRUSH}")
+            self.assertIn(FLUENT2_CARD_STROKE_BRUSH, content, f"{view_name} missing {FLUENT2_CARD_STROKE_BRUSH}")
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +452,7 @@ class TestGate1LiveImplementationAudit(unittest.TestCase):
         self.assertNotIn("KoseRotationStoryboard", main_xaml, "MainWindow.xaml still has legacy KoseRotationStoryboard")
         self.assertNotIn("Duration=\"0:0:3.2\"", main_xaml, "MainWindow.xaml still has 3.2s rotation duration")
 
-        # Scan views for legacy card brushes
+        # Scan views for legacy card brushes and verify SendTo settings card & live solid fallback contracts
         view_paths = [
             TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Views" / "SettingsPage.xaml",
             TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Views" / "SendPage.xaml",
@@ -481,6 +472,30 @@ class TestGate1LiveImplementationAudit(unittest.TestCase):
                     txt,
                     f"{vp.name} missing Fluent 2 {FLUENT2_CARD_BACKGROUND_BRUSH}",
                 )
+
+        # SettingsPage SendTo card must not reuse AppTagline or duplicate ExplorerSendWith on ToggleSwitch.Header
+        settings_xaml = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Views" / "SettingsPage.xaml").read_text(encoding="utf-8")
+        self.assertNotIn("AppTagline", settings_xaml, "SettingsPage.xaml must not reuse AppTagline in SendTo card")
+        self.assertIn("ViewModel.Strings.DesktopComment", settings_xaml, "SettingsPage.xaml SendTo card must bind DesktopComment")
+        toggle_match = re.search(r'<ToggleSwitch[^>]*x:Name="SendToIntegrationToggle"[^>]*/>', settings_xaml, re.DOTALL)
+        self.assertIsNotNone(toggle_match, "SendToIntegrationToggle missing in SettingsPage.xaml")
+        self.assertNotIn("Header=", toggle_match.group(0), "SendToIntegrationToggle must not duplicate card heading as Header")
+
+        # MainWindow solid fallback must resolve via live ThemeResource Style / ThemeDictionaries, not startup-frozen Application.Current.Resources
+        mw_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
+        self.assertIn("SolidFallbackShellStyle", mw_cs)
+        self.assertIn("TryResolveLiveThemeBrush", mw_cs)
+        self.assertNotIn(
+            'Application.Current?.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush"',
+            mw_cs,
+            "ApplySolidFallbackBackground must not resolve SolidBackgroundFillColorBaseBrush from startup-frozen Application.Current.Resources",
+        )
+        self.assertIn("WindowsSendToService.SyncAsync", mw_cs, "MainWindow locale refresh must offload SendTo sync via SyncAsync")
+
+        # SettingsViewModel must propagate Sync failure via TryApplySendToIntegration and not duplicate locale refresh
+        vm_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "ViewModels" / "TransferViewModels.cs").read_text(encoding="utf-8")
+        self.assertIn("Store.TryApplySendToIntegration(", vm_cs)
+        self.assertNotIn("nameof(UiStringsViewModel.ExplorerSendWith)", vm_cs, "SettingsViewModel must not duplicate MainWindow's locale SendTo sync")
 
 
 # ---------------------------------------------------------------------------

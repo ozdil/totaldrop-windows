@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers;
+using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace TotalDrop.WinUI.Interop;
 
@@ -11,8 +15,10 @@ namespace TotalDrop.WinUI.Interop;
 /// <c>IPersistFile</c>) via <c>ole32.dll</c> (zero <c>[ComImport]</c>, zero reflection,
 /// ADR 0016).
 ///
-/// Automatically sweeps and cleans stale TotalDrop shortcuts across all 35
-/// supported localized names before writing or when toggling off.
+/// Creates/updates the localized shortcut safely before sweeping stale TotalDrop
+/// shortcuts across all 35 supported localized names, and stages the shortcut icon
+/// into a non-versioned <c>%LOCALAPPDATA%\TotalDrop\Icons</c> path so Microsoft Store
+/// updates never break existing <c>.lnk</c> icons.
 /// </summary>
 public static unsafe partial class WindowsSendToService
 {
@@ -21,6 +27,7 @@ public static unsafe partial class WindowsSendToService
     private const uint CoInitMultiThreaded = 0x0;
     private const uint SlgpRawPath = 0x4;
     private const int CoENotInitialized = unchecked((int)0x800401F0);
+    private const long MaxIconFileBytes = 2 * 1024 * 1024;
 
     // ShObjIdl_core.h: CLSID_ShellLink & IID_IShellLinkW.
     private static readonly Guid ClsidShellLink = new("00021401-0000-0000-C000-000000000046");
@@ -28,6 +35,11 @@ public static unsafe partial class WindowsSendToService
 
     // ObjIdl.h: IID_IPersistFile.
     private static readonly Guid IidPersistFile = new("0000010b-0000-0000-C000-000000000046");
+
+    private static readonly object SyncLock = new();
+    private static readonly object CacheLock = new();
+    private static volatile HashSet<string>? _cached35LocalizedShortcutNames;
+    private static long _syncGeneration;
 
     public const string DefaultArguments = "--explorer-send --";
     public const string FallbackVerbName = "Send with TotalDrop";
@@ -104,16 +116,44 @@ public static unsafe partial class WindowsSendToService
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\totaldrop.exe");
 
     /// <summary>
+    /// Non-versioned per-user directory used to stage a stable copy of
+    /// <c>TotalDrop.ico</c> so MSIX Store auto-updates that delete old
+    /// <c>WindowsApps\&lt;pkg&gt;_&lt;ver&gt;_&lt;arch&gt;__&lt;pub&gt;</c> folders do not break
+    /// existing <c>shell:sendto</c> shortcut icons.
+    /// </summary>
+    public static string DefaultStableIconDirectory =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "TotalDrop",
+            "Icons");
+
+    /// <summary>
     /// Resolves the icon path for the SendTo shortcut. App Execution Aliases under
     /// <c>WindowsApps\totaldrop.exe</c> are 0-byte reparse points that do not carry
-    /// icon resources, so prefer the packaged <c>Assets\TotalDrop.ico</c> or the
-    /// running WinUI executable before falling back to <paramref name="targetPath"/>.
+    /// icon resources, and MSIX <c>AppContext.BaseDirectory</c> is versioned and
+    /// removed on Store auto-update. Copies the packaged <c>Assets\TotalDrop.ico</c>
+    /// into <c>%LOCALAPPDATA%\TotalDrop\Icons\TotalDrop.ico</c> when missing or
+    /// updated, falling back safely to the packaged icon, running executable, or
+    /// <paramref name="targetPath"/>.
     /// </summary>
-    public static string ResolveIconLocation(string targetPath)
+    public static string ResolveIconLocation(
+        string targetPath,
+        string? packagedIconPathOverride = null,
+        string? stableIconDirectoryOverride = null)
     {
-        string packagedIcon = Path.Combine(AppContext.BaseDirectory, "Assets", "TotalDrop.ico");
+        string packagedIcon = !string.IsNullOrWhiteSpace(packagedIconPathOverride)
+            ? packagedIconPathOverride
+            : Path.Combine(AppContext.BaseDirectory, "Assets", "TotalDrop.ico");
         if (File.Exists(packagedIcon))
         {
+            string stableDir = !string.IsNullOrWhiteSpace(stableIconDirectoryOverride)
+                ? stableIconDirectoryOverride
+                : DefaultStableIconDirectory;
+            if (TryStageStableIcon(packagedIcon, stableDir, out string stableIconPath))
+            {
+                return stableIconPath;
+            }
+
             return packagedIcon;
         }
 
@@ -126,16 +166,132 @@ public static unsafe partial class WindowsSendToService
         return targetPath;
     }
 
+    private static bool TryStageStableIcon(
+        string sourceIconPath,
+        string stableIconDirectory,
+        out string stableIconPath)
+    {
+        stableIconPath = Path.Combine(stableIconDirectory, "TotalDrop.ico");
+        string? tempPath = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(stableIconDirectory)
+                || IsPathReparsePoint(sourceIconPath)
+                || IsPathReparsePoint(stableIconDirectory))
+            {
+                return false;
+            }
+
+            FileInfo sourceInfo = new(sourceIconPath);
+            if (!sourceInfo.Exists || sourceInfo.Length <= 0 || sourceInfo.Length > MaxIconFileBytes)
+            {
+                return false;
+            }
+
+            if (File.Exists(stableIconDirectory))
+            {
+                return false;
+            }
+
+            Directory.CreateDirectory(stableIconDirectory);
+            if (IsPathReparsePoint(stableIconDirectory)
+                || (File.Exists(stableIconPath) && IsPathReparsePoint(stableIconPath)))
+            {
+                return false;
+            }
+
+            byte[] sourceBytes = File.ReadAllBytes(sourceIconPath);
+            if (File.Exists(stableIconPath))
+            {
+                FileInfo existingInfo = new(stableIconPath);
+                if (existingInfo.Length == sourceBytes.Length
+                    && sourceBytes.AsSpan().SequenceEqual(File.ReadAllBytes(stableIconPath)))
+                {
+                    return true;
+                }
+            }
+
+            tempPath = Path.Combine(stableIconDirectory, $"TotalDrop.{Guid.NewGuid():N}.ico.tmp");
+            using (FileStream fs = new(
+                       tempPath,
+                       FileMode.CreateNew,
+                       FileAccess.Write,
+                       FileShare.None,
+                       bufferSize: 4096,
+                       FileOptions.None))
+            {
+                fs.Write(sourceBytes, 0, sourceBytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (IsPathReparsePoint(stableIconDirectory)
+                || (File.Exists(stableIconPath) && IsPathReparsePoint(stableIconPath)))
+            {
+                TryDeleteSilently(tempPath);
+                return false;
+            }
+
+            File.Move(tempPath, stableIconPath, overwrite: true);
+            return true;
+        }
+        catch (Exception)
+        {
+            if (tempPath is not null)
+            {
+                TryDeleteSilently(tempPath);
+            }
+
+            return false;
+        }
+    }
+
+    private static bool IsPathReparsePoint(string path)
+    {
+        if (!Path.Exists(path))
+        {
+            return false;
+        }
+
+        FileAttributes attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+        {
+            return true;
+        }
+
+        return (attrs & FileAttributes.Directory) != 0
+            ? new DirectoryInfo(path).LinkTarget is not null
+            : new FileInfo(path).LinkTarget is not null;
+    }
+
+    private static void TryDeleteSilently(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore transient cleanup failures.
+        }
+    }
+
     private static readonly HashSet<string> ReservedWindowsDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "COM\u00B9", "COM\u00B2", "COM\u00B3",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "LPT\u00B9", "LPT\u00B2", "LPT\u00B3",
     };
 
     /// <summary>
     /// Sanitizes a localized SendTo verb for use as a Windows <c>.lnk</c> filename,
-    /// stripping illegal path characters, control characters, and reserved DOS device names.
+    /// stripping illegal path characters, control characters, Unicode Bidi/format
+    /// characters (<see cref="UnicodeCategory.Format"/>), unpaired surrogates, and
+    /// reserved DOS device names (including dotted stems such as <c>CON.foo</c>).
     /// </summary>
     public static string SanitizeShortcutVerb(string? localizedVerbName)
     {
@@ -144,27 +300,72 @@ public static unsafe partial class WindowsSendToService
             return FallbackVerbName;
         }
 
-        string trimmed = localizedVerbName.Trim();
-        if (trimmed.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-        {
-            trimmed = trimmed[..^4].Trim();
-        }
+        const int maxChars = 128;
+        StringBuilder sb = new(Math.Min(localizedVerbName.Length, maxChars));
+        Span<char> encoded = stackalloc char[2];
+        ReadOnlySpan<char> remaining = localizedVerbName.AsSpan();
 
-        Span<char> buffer = stackalloc char[Math.Min(trimmed.Length, 128)];
-        int written = 0;
-        for (int i = 0; i < trimmed.Length && written < buffer.Length; i++)
+        while (!remaining.IsEmpty && sb.Length < maxChars)
         {
-            char c = trimmed[i];
-            if (char.IsControl(c) || c is '\\' or '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|')
+            OperationStatus status = Rune.DecodeFromUtf16(remaining, out Rune rune, out int consumed);
+            if (consumed <= 0)
+            {
+                break;
+            }
+
+            remaining = remaining[consumed..];
+            if (status != OperationStatus.Done)
+            {
+                // Drop unpaired UTF-16 surrogates silently (never produce U+FFFD).
+                continue;
+            }
+
+            int cp = rune.Value;
+            UnicodeCategory category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator
+                or UnicodeCategory.Surrogate
+                or UnicodeCategory.PrivateUse
+                || (cp >= 0xFDD0 && cp <= 0xFDEF)
+                || (cp & 0xFFFE) == 0xFFFE
+                || (cp >= 0xE0000 && cp <= 0xE0FFF))
             {
                 continue;
             }
 
-            buffer[written++] = c;
+            if (cp is '\\' or '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|')
+            {
+                continue;
+            }
+
+            int written = rune.EncodeToUtf16(encoded);
+            if (sb.Length + written > maxChars)
+            {
+                break;
+            }
+
+            sb.Append(encoded[..written]);
         }
 
-        string clean = new string(buffer[..written]).Trim().TrimEnd('.');
-        if (string.IsNullOrWhiteSpace(clean) || ReservedWindowsDeviceNames.Contains(clean))
+        string clean = sb.ToString().Trim();
+        while (clean.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[..^4].Trim();
+        }
+
+        clean = clean.TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            return FallbackVerbName;
+        }
+
+        // Win32 treats reserved DOS device names as devices regardless of extension
+        // or spaces before the first dot (e.g., "CON.foo", "NUL.bar", "COM1 .lnk").
+        int firstDot = clean.IndexOf('.');
+        string stem = (firstDot >= 0 ? clean[..firstDot] : clean).Trim();
+        if (string.IsNullOrWhiteSpace(stem) || ReservedWindowsDeviceNames.Contains(stem))
         {
             return FallbackVerbName;
         }
@@ -199,54 +400,130 @@ public static unsafe partial class WindowsSendToService
         return defaultTarget;
     }
 
-    /// <summary>
-    /// Returns the set of all known localized shortcut file names (e.g. <c>Send with TotalDrop.lnk</c>)
-    /// across all 35 supported languages.
-    /// </summary>
-    public static HashSet<string> GetAll35LocalizedShortcutNames()
+    internal static string ResolveAppVersion()
     {
-        HashSet<string> names = new(StringComparer.OrdinalIgnoreCase)
+        try
         {
-            "Send with TotalDrop.lnk",
-            "Send with TotalDrop",
-            "TotalDrop.lnk",
-            "TotalDrop",
-        };
-
-        foreach (string locale in Canonical35Locales)
-        {
-            try
+            string? ffiVersion = NativeBridge.TryGetVersionInfo()?.AppVersion;
+            if (!string.IsNullOrWhiteSpace(ffiVersion))
             {
-                BridgeUiBundleDto? bundle = NativeBridge.TryResolveUiBundle(locale, locale, "0.1.0-beta.1");
-                if (bundle is not null && !string.IsNullOrWhiteSpace(bundle.ExplorerSendWith))
-                {
-                    string title = bundle.ExplorerSendWith.Trim();
-                    names.Add($"{title}.lnk");
-                    names.Add(title);
-                }
-            }
-            catch (Exception)
-            {
-                // Ignore transient resolution errors during enumeration.
+                return ffiVersion;
             }
         }
+        catch (Exception)
+        {
+            // Fall back to assembly metadata when native FFI DLL is not staged.
+        }
 
-        return names;
+        string? informational = typeof(WindowsSendToService).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(informational))
+        {
+            int plusIdx = informational.IndexOf('+');
+            return plusIdx > 0 ? informational[..plusIdx] : informational;
+        }
+
+        return typeof(WindowsSendToService).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+    }
+
+    private static HashSet<string> GetCachedLocalizedShortcutNames()
+    {
+        HashSet<string>? cached = _cached35LocalizedShortcutNames;
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        lock (CacheLock)
+        {
+            cached = _cached35LocalizedShortcutNames;
+            if (cached is not null)
+            {
+                return cached;
+            }
+
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase)
+            {
+                "Send with TotalDrop.lnk",
+                "Send with TotalDrop",
+                "TotalDrop.lnk",
+                "TotalDrop",
+            };
+
+            string appVersion = ResolveAppVersion();
+            int resolvedLocales = 0;
+
+            foreach (string locale in Canonical35Locales)
+            {
+                try
+                {
+                    BridgeUiBundleDto? bundle = NativeBridge.TryResolveUiBundle(locale, locale, appVersion);
+                    if (bundle is not null && !string.IsNullOrWhiteSpace(bundle.ExplorerSendWith))
+                    {
+                        string title = bundle.ExplorerSendWith.Trim();
+                        names.Add($"{title}.lnk");
+                        names.Add(title);
+
+                        string sanitized = SanitizeShortcutVerb(title);
+                        names.Add($"{sanitized}.lnk");
+                        names.Add(sanitized);
+                        resolvedLocales++;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Ignore transient resolution errors during enumeration.
+                }
+            }
+
+            // Only latch the static cache once the native catalog resolved successfully
+            // so design-time preview without the FFI DLL does not poison subsequent calls.
+            if (resolvedLocales == Canonical35Locales.Length)
+            {
+                _cached35LocalizedShortcutNames = names;
+            }
+
+            return names;
+        }
     }
 
     /// <summary>
-    /// Sweeps the SendTo folder and deletes any shortcut pointing to TotalDrop
-    /// or matching any of the 35 localized TotalDrop shortcut names.
+    /// Returns the set of all known localized shortcut file names (e.g. <c>Send with TotalDrop.lnk</c>)
+    /// across all 35 supported languages. Backed by a one-time process-wide cache once
+    /// the native FFI catalog is resolved.
     /// </summary>
-    public static int SweepAndCleanSendToFolder(string? sendToDirectory = null)
+    public static HashSet<string> GetAll35LocalizedShortcutNames() =>
+        new(GetCachedLocalizedShortcutNames(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Sweeps the SendTo folder and deletes any shortcut pointing to TotalDrop
+    /// or matching any of the 35 localized TotalDrop shortcut names, optionally
+    /// preserving <paramref name="excludeFileName"/>.
+    /// </summary>
+    public static int SweepAndCleanSendToFolder(
+        string? sendToDirectory = null,
+        string? excludeFileName = null)
     {
         string directory = sendToDirectory ?? DefaultSendToDirectory;
+        return SweepAndCleanSendToFolderCore(directory, excludeFileName, out _);
+    }
+
+    private static int SweepAndCleanSendToFolderCore(
+        string directory,
+        string? excludeFileName,
+        out int failedDeletes)
+    {
+        failedDeletes = 0;
         if (!Directory.Exists(directory))
         {
             return 0;
         }
 
-        HashSet<string> knownNames = GetAll35LocalizedShortcutNames();
+        HashSet<string> knownNames = GetCachedLocalizedShortcutNames();
+        StringComparison nameComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
         int deletedCount = 0;
 
         try
@@ -255,6 +532,12 @@ public static unsafe partial class WindowsSendToService
             foreach (string filePath in files)
             {
                 string fileName = Path.GetFileName(filePath);
+                if (!string.IsNullOrEmpty(excludeFileName)
+                    && string.Equals(fileName, excludeFileName, nameComparison))
+                {
+                    continue;
+                }
+
                 string fileNameNoExt = Path.GetFileNameWithoutExtension(filePath);
 
                 bool isMatch = knownNames.Contains(fileName)
@@ -293,14 +576,14 @@ public static unsafe partial class WindowsSendToService
                     }
                     catch (Exception)
                     {
-                        // Ignore deletion failures for in-use or locked shortcuts.
+                        failedDeletes++;
                     }
                 }
             }
         }
         catch (Exception)
         {
-            // Directory read failed gracefully.
+            failedDeletes++;
         }
 
         return deletedCount;
@@ -308,8 +591,10 @@ public static unsafe partial class WindowsSendToService
 
     /// <summary>
     /// Synchronizes the classic File Explorer "Send to" shortcut state.
-    /// When <paramref name="enabled"/> is true, sweeps stale shortcuts and creates
-    /// the active localized shortcut. When false, cleanly removes all TotalDrop shortcuts.
+    /// When <paramref name="enabled"/> is true, creates the active localized shortcut
+    /// first and sweeps other stale TotalDrop shortcuts only after creation succeeds
+    /// so a failed write never removes the user's existing shortcut. When false,
+    /// cleanly removes all TotalDrop shortcuts.
     /// </summary>
     public static bool Sync(
         bool enabled,
@@ -317,12 +602,78 @@ public static unsafe partial class WindowsSendToService
         string? sendToDirectory = null,
         string? targetExecutable = null)
     {
+        _ = Interlocked.Increment(ref _syncGeneration);
+        lock (SyncLock)
+        {
+            return SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable);
+        }
+    }
+
+    /// <summary>
+    /// Runs <see cref="Sync"/> off the UI thread with serialized re-entrancy
+    /// protection and generation coalescing. On Windows, executes on a dedicated
+    /// background STA thread so shell COM (<c>IShellLinkW</c>) runs with proper
+    /// apartment threading without blocking the WinUI 3 dispatcher.
+    /// </summary>
+    public static Task<bool> SyncAsync(
+        bool enabled,
+        string? localizedVerbName,
+        string? sendToDirectory = null,
+        string? targetExecutable = null)
+    {
+        long generation = Interlocked.Increment(ref _syncGeneration);
+
+        bool Execute()
+        {
+            lock (SyncLock)
+            {
+                if (Volatile.Read(ref _syncGeneration) != generation)
+                {
+                    return true;
+                }
+
+                return SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable);
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return Task.Run(Execute);
+        }
+
+        TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread staThread = new(() =>
+        {
+            try
+            {
+                tcs.TrySetResult(Execute());
+            }
+            catch (Exception)
+            {
+                tcs.TrySetResult(false);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "TotalDrop.SendToSync",
+        };
+        _ = staThread.TrySetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        return tcs.Task;
+    }
+
+    private static bool SyncCore(
+        bool enabled,
+        string? localizedVerbName,
+        string? sendToDirectory,
+        string? targetExecutable)
+    {
         string dir = sendToDirectory ?? DefaultSendToDirectory;
-        SweepAndCleanSendToFolder(dir);
 
         if (!enabled)
         {
-            return true;
+            _ = SweepAndCleanSendToFolderCore(dir, excludeFileName: null, out int failedDeletes);
+            return failedDeletes == 0;
         }
 
         string verb = SanitizeShortcutVerb(localizedVerbName);
@@ -331,7 +682,13 @@ public static unsafe partial class WindowsSendToService
         string targetPath = ResolveTargetExecutable(targetExecutable);
         string shortcutPath = Path.Combine(dir, shortcutName);
 
-        return CreateShortcut(shortcutPath, targetPath, DefaultArguments, verb);
+        if (!CreateShortcut(shortcutPath, targetPath, DefaultArguments, verb))
+        {
+            return false;
+        }
+
+        _ = SweepAndCleanSendToFolderCore(dir, excludeFileName: shortcutName, out _);
+        return true;
     }
 
     /// <summary>
@@ -346,6 +703,11 @@ public static unsafe partial class WindowsSendToService
     {
         try
         {
+            if (Directory.Exists(shortcutPath))
+            {
+                return false;
+            }
+
             string? dir = Path.GetDirectoryName(shortcutPath);
             if (!string.IsNullOrWhiteSpace(dir) && !Directory.Exists(dir))
             {

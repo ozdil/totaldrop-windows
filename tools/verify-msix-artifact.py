@@ -7008,7 +7008,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"msix-artifact verify OK: {args.msix.name} ({res['size_bytes']} bytes, "
                 f"arch={args.arch}, version={res['version']}, {len(EXPECTED_ASSETS)} canonical Assets, "
                 f"PE hardening{cet_note} + DependentLoadFlags=0x800 + zero VCRUNTIME140 + "
-                f"{len(REQUIRED_FFI_EXPORTS)} C ABI exports + Explorer COM DLL (icon 101) + "
+                f"{len(REQUIRED_FFI_EXPORTS)} C ABI exports + Explorer COM DLL (icons 101/102) + "
                 f"COM/Toast/Firewall manifest + Native AOT verified)."
             )
 

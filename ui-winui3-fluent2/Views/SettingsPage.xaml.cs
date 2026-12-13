@@ -127,6 +127,11 @@ public sealed partial class SettingsPage : Page
         }
 
         bool requestedOn = SendToIntegrationToggle.IsOn;
+        if (requestedOn == ViewModel.SendToIntegrationEnabled)
+        {
+            return;
+        }
+
         if (!ViewModel.TrySetSendToIntegration(requestedOn))
         {
             SyncSendToToggleFromViewModel();

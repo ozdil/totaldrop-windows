@@ -583,6 +583,19 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ApplySolidFallbackBackground(bool useSolidFallback)
     {
+        string styleKey = useSolidFallback ? "SolidFallbackShellStyle" : "TransparentShellStyle";
+        if (Application.Current?.Resources.TryGetValue(styleKey, out object? styleObj) == true
+            && styleObj is Style targetStyle)
+        {
+            RootShellGrid.ClearValue(Panel.BackgroundProperty);
+            if (!ReferenceEquals(RootShellGrid.Style, targetStyle))
+            {
+                RootShellGrid.Style = targetStyle;
+            }
+
+            return;
+        }
+
         if (!useSolidFallback)
         {
             if (RootShellGrid.Background is not SolidColorBrush existing || existing.Color != Colors.Transparent)
@@ -593,16 +606,66 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        if (Application.Current?.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object? solidObj) == true
-            && solidObj is Brush solidBrush)
+        if (TryResolveLiveThemeBrush("SolidBackgroundFillColorBaseBrush", out Brush? solidBrush)
+            && solidBrush is not null)
         {
             RootShellGrid.Background = solidBrush;
         }
-        else if (Application.Current?.Resources.TryGetValue("ApplicationPageBackgroundThemeBrush", out object? pageObj) == true
-                 && pageObj is Brush pageBrush)
+        else if (TryResolveLiveThemeBrush("ApplicationPageBackgroundThemeBrush", out Brush? pageBrush)
+                 && pageBrush is not null)
         {
             RootShellGrid.Background = pageBrush;
         }
+    }
+
+    private bool TryResolveLiveThemeBrush(string resourceKey, out Brush? brush)
+    {
+        brush = null;
+        string themeKey = IsHighContrast
+            ? "HighContrast"
+            : RootShellGrid.ActualTheme == ElementTheme.Dark
+                ? "Dark"
+                : "Light";
+
+        return TryResolveThemeBrushFromDictionary(RootShellGrid.Resources, themeKey, resourceKey, out brush)
+            || (Application.Current is not null
+                && TryResolveThemeBrushFromDictionary(Application.Current.Resources, themeKey, resourceKey, out brush));
+    }
+
+    private static bool TryResolveThemeBrushFromDictionary(
+        ResourceDictionary dictionary,
+        string themeKey,
+        string resourceKey,
+        out Brush? brush)
+    {
+        brush = null;
+        if (dictionary.ThemeDictionaries.TryGetValue(themeKey, out object? themeDictObj)
+            && themeDictObj is ResourceDictionary themeDict
+            && themeDict.TryGetValue(resourceKey, out object? themedVal)
+            && themedVal is Brush themedBrush)
+        {
+            brush = themedBrush;
+            return true;
+        }
+
+        if (dictionary.ThemeDictionaries.TryGetValue("Default", out object? defaultDictObj)
+            && defaultDictObj is ResourceDictionary defaultDict
+            && defaultDict.TryGetValue(resourceKey, out object? defaultVal)
+            && defaultVal is Brush defaultBrush)
+        {
+            brush = defaultBrush;
+            return true;
+        }
+
+        foreach (ResourceDictionary merged in dictionary.MergedDictionaries)
+        {
+            if (TryResolveThemeBrushFromDictionary(merged, themeKey, resourceKey, out brush))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private const string FallbackAppVersion = "0.1.0-beta.1";
@@ -648,7 +711,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 _ = WindowsJumpListService.TryUpdateAsync(bundle);
                 if (_settingsStore.SendToIntegrationEnabled)
                 {
-                    _ = WindowsSendToService.Sync(enabled: true, localizedVerbName: bundle.ExplorerSendWith);
+                    _ = WindowsSendToService.SyncAsync(enabled: true, localizedVerbName: bundle.ExplorerSendWith);
                 }
             }
         }

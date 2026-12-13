@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure Pillow is installed for Kose asset verification
+      - name: Ensure Pillow is installed for Beam Drop asset verification
         run: >-
           python3 -c "import PIL" 2>/dev/null ||
           (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-pil)
@@ -101,7 +101,7 @@ jobs:
         run: python3 tools/check-versions.py
       - name: Verify Store MSIX version guard
         run: python3 tools/check-versions.py --store-version 1.0.1.0
-      - name: Verify 46 deterministic Kose MSIX assets & TotalDrop.ico
+      - name: Verify 48 deterministic Beam Drop MSIX assets & dual-theme ICOs
         run: python3 tools/render-windows-assets.py --check
       - name: Verify 35-locale .resw and AppxManifest parity
         run: python3 tools/check-resw-parity.py --check
@@ -117,6 +117,10 @@ jobs:
         run: python3 -B tools/e2e/verify_msix_opc.py --self-test-pri
       - name: Self-test synthetic PE32+ x64/ARM64 hardening E2E verifier
         run: python3 -B tools/e2e/verify_pe_hardening.py --unit-test-synthetic
+      - name: Run Windows modernization black-box acceptance tests
+        run: python3 tests/test_blackbox_windows_modernization.py --gate1 -v
+      - name: Run Windows modernization adversarial verification tests
+        run: python3 tests/test_gate2_adversarial_challenger.py -v
 
   windows-msvc-targets:
     name: Windows MSVC targets & manifests

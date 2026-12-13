@@ -382,9 +382,9 @@ impl LocalizedTransferError {
     }
 }
 
-/// Determines whether the TotalDrop `Kose` mark should play its 3.2-second
-/// quarter-turn animation given transfer state and Windows'
-/// `UISettings.AnimationsEnabled` accessibility setting (ADR 0016).
+/// Determines whether the TotalDrop Beam Drop mark should play its 2.4-second
+/// Beam Pulse animation given transfer state and Windows'
+/// `UISettings.AnimationsEnabled` accessibility setting (ADR 0016, ADR 0030).
 #[must_use]
 pub const fn should_animate_mark(transfer_running: bool, windows_animations_enabled: bool) -> bool {
     transfer_running && windows_animations_enabled

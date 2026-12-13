@@ -75,6 +75,7 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
     private string _keepAwakeReason = string.Empty;
     private string _versionLabel = string.Empty;
     private string _desktopGenericName = string.Empty;
+    private string _desktopComment = string.Empty;
     private string _homeSendTitle = string.Empty;
     private string _homeSendBody = string.Empty;
     private string _homeReceiveTitle = string.Empty;
@@ -187,6 +188,7 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
     public string KeepAwakeReason { get => _keepAwakeReason; private set => SetField(ref _keepAwakeReason, value); }
     public string VersionLabel { get => _versionLabel; private set => SetField(ref _versionLabel, value); }
     public string DesktopGenericName { get => _desktopGenericName; private set => SetField(ref _desktopGenericName, value); }
+    public string DesktopComment { get => _desktopComment; private set => SetField(ref _desktopComment, value); }
     public string HomeSendTitle { get => _homeSendTitle; private set => SetField(ref _homeSendTitle, value); }
     public string HomeSendBody { get => _homeSendBody; private set => SetField(ref _homeSendBody, value); }
     public string HomeReceiveTitle { get => _homeReceiveTitle; private set => SetField(ref _homeReceiveTitle, value); }
@@ -300,6 +302,8 @@ public sealed partial class UiStringsViewModel : ObservableViewModel, INotificat
         KeepAwakeReason = bundle.KeepAwakeReason;
         VersionLabel = bundle.VersionLabel;
         DesktopGenericName = bundle.DesktopGenericName;
+        string desktopComment = FormatMessage("desktopComment");
+        DesktopComment = !string.IsNullOrEmpty(desktopComment) ? desktopComment : bundle.HomeSendBody;
         HomeSendTitle = bundle.HomeSendTitle;
         HomeSendBody = bundle.HomeSendBody;
         HomeReceiveTitle = bundle.HomeReceiveTitle;
@@ -2181,6 +2185,7 @@ public sealed partial class SettingsViewModel : ObservableViewModel
     private string _serverUrlInput;
     private string _savedServerUrl;
     private string _serverUrlError = string.Empty;
+    private string _sendToError = string.Empty;
     private bool _privacyModeEnabled;
     private bool _sendToIntegrationEnabled;
 
@@ -2192,14 +2197,6 @@ public sealed partial class SettingsViewModel : ObservableViewModel
         _serverUrlInput = _savedServerUrl;
         _privacyModeEnabled = Store.Current.PrivacyRelayOnly;
         _sendToIntegrationEnabled = Store.SendToIntegrationEnabled;
-
-        Strings.PropertyChanged += (s, e) =>
-        {
-            if (e.PropertyName == nameof(UiStringsViewModel.ExplorerSendWith) && SendToIntegrationEnabled)
-            {
-                SyncSendToShortcut();
-            }
-        };
     }
 
     internal static SettingsViewModel CreateDesignPlaceholder() =>
@@ -2275,8 +2272,23 @@ public sealed partial class SettingsViewModel : ObservableViewModel
     public Visibility DraftBannerVisibility =>
         Strings.HasDraftTranslations ? Visibility.Visible : Visibility.Collapsed;
 
+    public string SendToError
+    {
+        get => _sendToError;
+        private set
+        {
+            if (SetField(ref _sendToError, value))
+            {
+                NotifyChanged(nameof(SendToErrorVisibility));
+            }
+        }
+    }
+
     public Visibility ServerUrlErrorVisibility =>
         string.IsNullOrEmpty(_serverUrlError) ? Visibility.Collapsed : Visibility.Visible;
+
+    public Visibility SendToErrorVisibility =>
+        string.IsNullOrEmpty(_sendToError) ? Visibility.Collapsed : Visibility.Visible;
 
     public void RefreshDraftBanner()
     {
@@ -2332,18 +2344,20 @@ public sealed partial class SettingsViewModel : ObservableViewModel
 
     public bool TrySetSendToIntegration(bool enabled)
     {
-        if (Store.TrySetSendToIntegrationEnabled(enabled))
+        if (Store.TryApplySendToIntegration(
+                enabled,
+                targetEnabled => WindowsSendToService.Sync(targetEnabled, Strings.ExplorerSendWith)))
         {
             SendToIntegrationEnabled = enabled;
-            SyncSendToShortcut();
+            SendToError = string.Empty;
             return true;
         }
 
+        SendToIntegrationEnabled = Store.SendToIntegrationEnabled;
+        SendToError = Strings.FormatMessage("errorStorage");
         return false;
     }
 
-    public void SyncSendToShortcut()
-    {
+    public bool SyncSendToShortcut() =>
         WindowsSendToService.Sync(SendToIntegrationEnabled, Strings.ExplorerSendWith);
-    }
 }

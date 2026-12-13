@@ -460,6 +460,35 @@ public sealed partial class SettingsStore
         }
     }
 
+    /// <summary>
+    /// Synchronizes the classic File Explorer "Send to" shortcut before persisting
+    /// <c>send_to_integration_enabled</c> to disk. If shortcut synchronization fails,
+    /// <c>settings.json</c> is left untouched and <see langword="false"/> is returned.
+    /// If persistence fails after shortcut synchronization succeeded, rolls back the
+    /// shortcut to its previous state so persisted settings and shell state stay consistent.
+    /// </summary>
+    public bool TryApplySendToIntegration(bool enabled, Func<bool, bool> syncShortcut)
+    {
+        ArgumentNullException.ThrowIfNull(syncShortcut);
+        bool previous = SendToIntegrationEnabled;
+        if (!syncShortcut(enabled))
+        {
+            return false;
+        }
+
+        if (TrySetSendToIntegrationEnabled(enabled))
+        {
+            return true;
+        }
+
+        if (previous != enabled)
+        {
+            _ = syncShortcut(previous);
+        }
+
+        return false;
+    }
+
     private bool TrySaveAtomicLocked(
         BridgeNetworkConfigDto config,
         WindowBounds? windowBounds,

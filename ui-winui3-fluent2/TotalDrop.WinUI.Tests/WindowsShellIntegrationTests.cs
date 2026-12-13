@@ -1006,5 +1006,169 @@ public sealed class WindowsShellIntegrationTests
             Assert.False(string.IsNullOrWhiteSpace(name));
             Assert.DoesNotContain('\uFFFD', name);
         }
+
+        // Mutating the returned set must not corrupt the internal static cache.
+        names.Add("InjectedTransientTestEntry.lnk");
+        HashSet<string> cachedAgain = WindowsSendToService.GetAll35LocalizedShortcutNames();
+        Assert.DoesNotContain("InjectedTransientTestEntry.lnk", cachedAgain);
+        Assert.Contains("Send with TotalDrop.lnk", cachedAgain);
+
+        // App version resolves dynamically from native FFI / assembly metadata.
+        string version = WindowsSendToService.ResolveAppVersion();
+        Assert.False(string.IsNullOrWhiteSpace(version));
+        VersionInfoDto? ffiInfo = NativeBridge.TryGetVersionInfo();
+        if (ffiInfo is not null)
+        {
+            Assert.Equal(ffiInfo.AppVersion, version);
+        }
+    }
+
+    [Fact(DisplayName = "SendTo sanitization: rejects DOS device stems with extensions and strips Unicode Bidi/format chars")]
+    public void WindowsSendToService_SanitizeShortcutVerb_RejectsDosDeviceStemsAndStripsBidiFormatChars()
+    {
+        string[] dosDeviceInputs =
+        [
+            "CON",
+            "CON.foo",
+            "con.txt",
+            "NUL.bar",
+            "aux.txt",
+            "PRN.doc",
+            "COM1.lnk",
+            "COM1 .foo",
+            "COM9.test",
+            "COM\u00B9.foo",
+            "LPT1.lnk",
+            "LPT9.test",
+            "LPT\u00B3.log",
+            "\u202ECON\u2066.foo",
+        ];
+
+        foreach (string hostile in dosDeviceInputs)
+        {
+            Assert.Equal(
+                WindowsSendToService.FallbackVerbName,
+                WindowsSendToService.SanitizeShortcutVerb(hostile));
+        }
+
+        // Unicode Bidi override/isolate/directional/BOM/tag characters must be stripped.
+        Assert.Equal(
+            "Send with TotalDrop",
+            WindowsSendToService.SanitizeShortcutVerb(
+                "Send\u202E with\u2066\u2067\u2068 TotalDrop\u2069\u200E\u200F\uFEFF"));
+        Assert.Equal(
+            "Send with TotalDrop",
+            WindowsSendToService.SanitizeShortcutVerb("Send\u0007\U000E0041 with\uD800 TotalDrop.lnk\u202E"));
+        Assert.Equal(
+            WindowsSendToService.FallbackVerbName,
+            WindowsSendToService.SanitizeShortcutVerb("\u202E\u2066\u2069\u200E\u200F"));
+
+        // Every canonical 35-locale desktopSendWith string survives sanitization intact.
+        string appVersion = WindowsSendToService.ResolveAppVersion();
+        foreach (string locale in Canonical35Locales)
+        {
+            BridgeUiBundleDto? bundle = NativeBridge.TryResolveUiBundle(locale, locale, appVersion);
+            Assert.NotNull(bundle);
+            string expected = bundle.ExplorerSendWith.Trim();
+            Assert.Equal(expected, WindowsSendToService.SanitizeShortcutVerb(expected));
+        }
+    }
+
+    [Fact(DisplayName = "SendTo integration: failed creation preserves pre-existing shortcut (create-before-sweep)")]
+    public void WindowsSendToService_Sync_PreservesExistingShortcutWhenCreationFails()
+    {
+        using TempDir tmp = new("sendto-create-before-sweep");
+        string testTarget = Path.Combine(tmp.Path, "totaldrop.exe");
+        File.WriteAllText(testTarget, "mock exe");
+
+        // Create initial Turkish shortcut.
+        Assert.True(WindowsSendToService.Sync(
+            enabled: true,
+            localizedVerbName: "TotalDrop ile gönder",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget));
+
+        string existingShortcut = Path.Combine(tmp.Path, "TotalDrop ile gönder.lnk");
+        Assert.True(File.Exists(existingShortcut));
+        byte[] originalBytes = File.ReadAllBytes(existingShortcut);
+
+        // Block target path with a directory so creating the German shortcut fails deterministically.
+        string blockedTarget = Path.Combine(tmp.Path, "Mit TotalDrop senden.lnk");
+        Directory.CreateDirectory(blockedTarget);
+
+        bool switchSucceeded = WindowsSendToService.Sync(
+            enabled: true,
+            localizedVerbName: "Mit TotalDrop senden",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget);
+
+        Assert.False(switchSucceeded);
+        Assert.True(File.Exists(existingShortcut));
+        Assert.Equal(originalBytes, File.ReadAllBytes(existingShortcut));
+    }
+
+    [Fact(DisplayName = "SendTo integration: ResolveIconLocation stages non-versioned icon copy and falls back safely")]
+    public void WindowsSendToService_ResolveIconLocation_StagesStableCopyAndFallsBackSafely()
+    {
+        using TempDir tmp = new("sendto-stable-icon");
+        string packagedDir = Path.Combine(tmp.Path, "WindowsApps_0.1.1.0");
+        string stableDir = Path.Combine(tmp.Path, "StableIcons");
+        Directory.CreateDirectory(packagedDir);
+
+        string packagedIcon = Path.Combine(packagedDir, "TotalDrop.ico");
+        byte[] v1Bytes = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x42, 0x43];
+        File.WriteAllBytes(packagedIcon, v1Bytes);
+
+        // First call stages v1 icon into the non-versioned directory.
+        string resolvedV1 = WindowsSendToService.ResolveIconLocation(
+            targetPath: Path.Combine(tmp.Path, "totaldrop.exe"),
+            packagedIconPathOverride: packagedIcon,
+            stableIconDirectoryOverride: stableDir);
+        string expectedStable = Path.Combine(stableDir, "TotalDrop.ico");
+        Assert.Equal(expectedStable, resolvedV1);
+        Assert.True(File.Exists(expectedStable));
+        Assert.Equal(v1Bytes, File.ReadAllBytes(expectedStable));
+
+        // Updating packaged icon bytes refreshes the staged copy cleanly.
+        byte[] v2Bytes = [0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x20, 0x20, 0x99, 0x88, 0x77];
+        File.WriteAllBytes(packagedIcon, v2Bytes);
+        string resolvedV2 = WindowsSendToService.ResolveIconLocation(
+            targetPath: Path.Combine(tmp.Path, "totaldrop.exe"),
+            packagedIconPathOverride: packagedIcon,
+            stableIconDirectoryOverride: stableDir);
+        Assert.Equal(expectedStable, resolvedV2);
+        Assert.Equal(v2Bytes, File.ReadAllBytes(expectedStable));
+        Assert.Empty(Directory.GetFiles(stableDir, "*.tmp"));
+
+        // Unwritable stable dir (occupied by a regular file) falls back cleanly to packaged icon.
+        string blockedStableDir = Path.Combine(tmp.Path, "BlockedStableDir");
+        File.WriteAllText(blockedStableDir, "not a directory");
+        string fallbackIcon = WindowsSendToService.ResolveIconLocation(
+            targetPath: Path.Combine(tmp.Path, "totaldrop.exe"),
+            packagedIconPathOverride: packagedIcon,
+            stableIconDirectoryOverride: blockedStableDir);
+        Assert.Equal(packagedIcon, fallbackIcon);
+    }
+
+    [Fact(DisplayName = "SendTo integration: SyncAsync executes off caller thread cleanly")]
+    public async Task WindowsSendToService_SyncAsync_CreatesAndCleansShortcutCleanly()
+    {
+        using TempDir tmp = new("sendto-async");
+        string testTarget = Path.Combine(tmp.Path, "totaldrop.exe");
+        File.WriteAllText(testTarget, "mock exe");
+
+        Assert.True(await WindowsSendToService.SyncAsync(
+            enabled: true,
+            localizedVerbName: "Send with TotalDrop",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget));
+        Assert.True(File.Exists(Path.Combine(tmp.Path, "Send with TotalDrop.lnk")));
+
+        Assert.True(await WindowsSendToService.SyncAsync(
+            enabled: false,
+            localizedVerbName: "Send with TotalDrop",
+            sendToDirectory: tmp.Path,
+            targetExecutable: testTarget));
+        Assert.Empty(Directory.GetFiles(tmp.Path, "*.lnk"));
     }
 }

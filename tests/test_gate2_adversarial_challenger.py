@@ -395,92 +395,65 @@ class TestSendToLocalizationAdversarial(unittest.TestCase):
                     self.assertFalse(val.endswith(" "), f"Locale {loc} ends with space")
                     break
 
-    def test_multi_locale_sweep_cleanup_adversarial_simulation(self) -> None:
-        """Sweeper cleans mixed-case, extensionless, and all 35 localized names, preserving non-TotalDrop."""
+    def test_multi_locale_sweep_cleanup_source_contracts(self) -> None:
+        """WindowsSendToService.cs covers all 35 locales, create-before-sweep, DOS stems, Bidi stripping, and stable icons."""
+        svc_path = TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Interop" / "WindowsSendToService.cs"
+        self.assertTrue(svc_path.is_file(), f"Missing {svc_path}")
+        svc = svc_path.read_text(encoding="utf-8")
+
+        # All 35 locales are present in Canonical35Locales and backed by cached resolution.
+        for loc in CANONICAL_35_LOCALES:
+            self.assertIn(f'"{loc}"', svc, f"Missing locale {loc!r} in WindowsSendToService.cs")
+        self.assertIn("_cached35LocalizedShortcutNames", svc)
+        self.assertIn("StringComparer.OrdinalIgnoreCase", svc)
+
+        # Sanitization rejects DOS device stems with extensions and Unicode Format/Bidi characters.
+        self.assertIn("UnicodeCategory.Format", svc)
+        self.assertIn("IndexOf('.')", svc)
+        for dos_name in ("CON", "PRN", "AUX", "NUL", "COM1", "LPT1"):
+            self.assertIn(f'"{dos_name}"', svc)
+
+        # Safe create-before-sweep and non-versioned stable icon staging.
+        self.assertIn("excludeFileName: shortcutName", svc)
+        self.assertIn("DefaultStableIconDirectory", svc)
+        self.assertIn("TryStageStableIcon", svc)
+
+        # Also verify every real 35-locale desktopSendWith string from Resources.resw is non-empty and unique-safe.
         all_35_titles: set[str] = set()
         for loc in CANONICAL_35_LOCALES:
             resw_file = self.strings_dir / loc / "Resources.resw"
             tree = ET.parse(resw_file)
             for d in tree.getroot().findall("data"):
                 if d.attrib.get("name") == "desktopSendWith":
-                    all_35_titles.add(d.find("value").text.strip())
+                    val = d.find("value").text.strip()
+                    self.assertTrue(val)
+                    self.assertIn("TotalDrop", val)
+                    all_35_titles.add(val)
                     break
-
-        known_names: set[str] = {
-            "Send with TotalDrop.lnk", "Send with TotalDrop",
-            "TotalDrop.lnk", "TotalDrop",
-        }
-        for title in all_35_titles:
-            known_names.add(f"{title}.lnk")
-            known_names.add(title)
-        # Case-insensitive lookup set
-        known_names_lower = {n.lower() for n in known_names}
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-
-            # Create test shortcuts
-            test_files = [
-                "Send with TotalDrop.lnk",
-                "send with totaldrop.lnk",
-                "SEND WITH TOTALDROP.LNK",
-                "Mit TotalDrop senden.lnk",
-                "TotalDrop ile gönder.lnk",
-                "用 TotalDrop 傳送.lnk",
-                "إرسال باستخدام TotalDrop.lnk",
-                "TotalDrop で送信.lnk",
-                "QuickSend.lnk",  # points to totaldrop.exe mock
-                "Bluetooth Device.lnk",  # foreign app
-                "Mail recipient.mapimail",  # foreign app
-                "Desktop (create shortcut).DeskLink",  # foreign shell link
-                "Documents.lnk",  # foreign folder
-            ]
-            for tf in test_files:
-                (tmp_path / tf).write_text(f"dummy target: {'totaldrop.exe' if tf == 'QuickSend.lnk' else 'foreign.exe'}")
-
-            # Simulate sweep logic matching WindowsSendToService.cs
-            for f in list(tmp_path.iterdir()):
-                name = f.name
-                name_no_ext = f.stem
-                is_match = (
-                    name.lower() in known_names_lower or
-                    name_no_ext.lower() in known_names_lower or
-                    "totaldrop" in name.lower() or
-                    "totaldrop.exe" in f.read_text().lower()
-                )
-                if is_match:
-                    f.unlink()
-
-            remaining = sorted([f.name for f in tmp_path.iterdir()])
-            expected_remaining = sorted([
-                "Bluetooth Device.lnk",
-                "Desktop (create shortcut).DeskLink",
-                "Documents.lnk",
-                "Mail recipient.mapimail",
-            ])
-            self.assertEqual(remaining, expected_remaining)
+        self.assertGreaterEqual(len(all_35_titles), 25)
 
 
 class TestDualThemeIconSelectionAdversarial(unittest.TestCase):
     """Probe dual-theme icon selection logic, registry fallback contracts, and icon files."""
 
-    def test_dual_theme_icon_resolution_truth_table(self) -> None:
-        """Validate exact truth table for icon selection: 1 -> 101, 0 -> 102, None/invalid -> 101."""
-        def resolve_icon_resource_id(apps_use_light_theme: int | None) -> int:
-            if apps_use_light_theme == 0:
-                return 102
-            return 101
+    def test_dual_theme_icon_resolution_source_contracts(self) -> None:
+        """Validate Rust explorer-ext and C# WindowsSendToService implement 1 -> 101, 0 -> 102, None/other -> 101."""
+        lib_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-explorer-ext" / "src" / "lib.rs").read_text(encoding="utf-8")
+        com_rs = (TOTALDROP_WINDOWS_ROOT / "crates" / "totaldrop-explorer-ext" / "src" / "com.rs").read_text(encoding="utf-8")
+        svc_cs = (TOTALDROP_WINDOWS_ROOT / "ui-winui3-fluent2" / "Interop" / "WindowsSendToService.cs").read_text(encoding="utf-8")
 
-        # AppsUseLightTheme = 1 -> Light (101)
-        self.assertEqual(resolve_icon_resource_id(1), 101)
-        # AppsUseLightTheme = 0 -> Dark (102)
-        self.assertEqual(resolve_icon_resource_id(0), 102)
-        # Missing registry key (None) -> Fallback (101)
-        self.assertEqual(resolve_icon_resource_id(None), 101)
-        # Non-DWORD or unexpected DWORD values -> Fallback (101)
-        self.assertEqual(resolve_icon_resource_id(2), 101)
-        self.assertEqual(resolve_icon_resource_id(99), 101)
-        self.assertEqual(resolve_icon_resource_id(0xFFFF_FFFF), 101)
+        # Rust resolve_icon_resource_id maps Some(0) -> ICON_RESOURCE_ID_DARK (102), everything else -> ICON_RESOURCE_ID_LIGHT (101).
+        self.assertIn("pub const ICON_RESOURCE_ID_LIGHT: i32 = 101;", lib_rs)
+        self.assertIn("pub const ICON_RESOURCE_ID_DARK: i32 = 102;", lib_rs)
+        self.assertIn("Some(0) => ICON_RESOURCE_ID_DARK", lib_rs)
+        self.assertIn("_ => ICON_RESOURCE_ID_LIGHT", lib_rs)
+
+        # Registry lookup in com.rs reads HKCU\...\Personalize\AppsUseLightTheme.
+        self.assertIn("AppsUseLightTheme", com_rs)
+        self.assertIn("Personalize", com_rs)
+
+        # C# mirror matches the exact same truth table.
+        self.assertIn("appsUseLightTheme == 0 ? 102 : 101", svc_cs)
 
     def test_explorer_ext_rc_embeds_both_icons(self) -> None:
         """explorer_ext.rc must declare both 101 ICON TotalDrop-Light.ico and 102 ICON TotalDrop-Dark.ico."""

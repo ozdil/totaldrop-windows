@@ -169,20 +169,26 @@
                         AutomationProperties.HeadingLevel="Level2" />
 
                     <TextBlock
-                        Text="{x:Bind ViewModel.Strings.AppTagline, Mode=OneWay}"
+                        Text="{x:Bind ViewModel.Strings.DesktopComment, Mode=OneWay}"
                         Style="{StaticResource BodyTextBlockStyle}"
                         TextWrapping="Wrap"
                         IsTextScaleFactorEnabled="True" />
 
                     <ToggleSwitch
                         x:Name="SendToIntegrationToggle"
-                        Header="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
                         OffContent=""
                         OnContent=""
-                        IsOn="{x:Bind ViewModel.SendToIntegrationEnabled, Mode=OneWay}"
                         Toggled="OnSendToIntegrationToggled"
                         AutomationProperties.Name="{x:Bind ViewModel.Strings.ExplorerSendWith, Mode=OneWay}"
-                        AutomationProperties.HelpText="{x:Bind ViewModel.Strings.AppTagline, Mode=OneWay}" />
+                        AutomationProperties.HelpText="{x:Bind ViewModel.Strings.DesktopComment, Mode=OneWay}" />
+
+                    <TextBlock
+                        Text="{x:Bind ViewModel.SendToError, Mode=OneWay}"
+                        Visibility="{x:Bind ViewModel.SendToErrorVisibility, Mode=OneWay}"
+                        Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                        TextWrapping="Wrap"
+                        IsTextScaleFactorEnabled="True"
+                        AutomationProperties.LiveSetting="Assertive" />
                 </StackPanel>
             </Border>
 
