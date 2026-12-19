@@ -552,7 +552,7 @@ public static unsafe partial class WindowsSendToService
             expectedTargetExecutable);
     }
 
-    private static bool IsTotalDropShortcutTarget(string? target, string? expectedTargetExecutable)
+    internal static bool IsTotalDropShortcutTarget(string? target, string? expectedTargetExecutable = null)
     {
         if (string.IsNullOrWhiteSpace(target))
         {

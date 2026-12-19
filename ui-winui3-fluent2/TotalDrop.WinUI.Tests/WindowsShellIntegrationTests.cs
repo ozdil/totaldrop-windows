@@ -1049,7 +1049,9 @@ public sealed class WindowsShellIntegrationTests
         Assert.True(File.Exists(unreadableLnk));
         Assert.Equal(4, Directory.GetFiles(tmp.Path, "*.lnk").Length);
 
-        // UNC, relative, trailing-slash, and empty targets with "TotalDrop" names must be preserved.
+        // UNC, relative, trailing-slash, and empty targets must be rejected directly
+        // by IsTotalDropShortcutTarget (never passed to COM IShellLinkW::SetPath,
+        // which rejects relative/empty targets with E_INVALIDARG and probes UNC paths over SMB).
         string[] unsafeTargets =
         [
             @"\\server\share\totaldrop.exe",
@@ -1059,17 +1061,18 @@ public sealed class WindowsShellIntegrationTests
             backupsDir + Path.DirectorySeparatorChar,
             string.Empty,
         ];
-        for (int i = 0; i < unsafeTargets.Length; i++)
+        foreach (string unsafeTarget in unsafeTargets)
         {
-            Assert.True(WindowsSendToService.CreateShortcut(
-                Path.Combine(tmp.Path, $"TotalDrop unsafe {i}.lnk"),
-                unsafeTargets[i],
-                string.Empty,
-                "Unsafe target"));
+            Assert.False(WindowsSendToService.IsTotalDropShortcutTarget(unsafeTarget, totalDropTarget));
         }
+        Assert.True(WindowsSendToService.IsTotalDropShortcutTarget(totalDropTarget, totalDropTarget));
 
+        // Valid local directory shortcut named "TotalDrop..." must be preserved by the sweep.
+        string localDirShortcut = Path.Combine(tmp.Path, "TotalDrop local dir.lnk");
+        Assert.True(WindowsSendToService.CreateShortcut(localDirShortcut, backupsDir, string.Empty, "Local dir"));
         Assert.Equal(0, WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path, excludeFileName: null, out int unsafeFailed, totalDropTarget));
         Assert.Equal(0, unsafeFailed);
+        Assert.True(File.Exists(localDirShortcut));
 
         // Explicit expectedTargetExecutable fallback matches custom executable leaf names cleanly.
         string customExe = Path.Combine(tmp.Path, "custom-drop-client.bin");
