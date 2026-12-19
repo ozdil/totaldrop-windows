@@ -2344,20 +2344,53 @@ public sealed partial class SettingsViewModel : ObservableViewModel
 
     public bool TrySetSendToIntegration(bool enabled)
     {
+        SendToSyncResult syncResult = default;
         if (Store.TryApplySendToIntegration(
                 enabled,
-                targetEnabled => WindowsSendToService.Sync(targetEnabled, Strings.ExplorerSendWith)))
+                targetEnabled =>
+                {
+                    syncResult = WindowsSendToService.SyncWithResult(targetEnabled, Strings.ExplorerSendWith);
+                    return syncResult.Succeeded;
+                }))
         {
             SendToIntegrationEnabled = enabled;
-            SendToError = string.Empty;
+            if (syncResult.FailedDeletes > 0)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"SendTo cleanup left {syncResult.FailedDeletes} stale shortcut(s) undeleted.");
+                SendToError = Strings.FormatMessage("errorStorage");
+            }
+            else
+            {
+                SendToError = string.Empty;
+            }
+
             return true;
         }
 
         SendToIntegrationEnabled = Store.SendToIntegrationEnabled;
+        if (syncResult.FailedDeletes > 0)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"SendTo rollback/cleanup left {syncResult.FailedDeletes} stale shortcut(s) undeleted.");
+        }
+
         SendToError = Strings.FormatMessage("errorStorage");
         return false;
     }
 
-    public bool SyncSendToShortcut() =>
-        WindowsSendToService.Sync(SendToIntegrationEnabled, Strings.ExplorerSendWith);
+    public bool SyncSendToShortcut()
+    {
+        SendToSyncResult result = SyncSendToShortcutWithResult();
+        if (result.FailedDeletes > 0)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"SendTo cleanup left {result.FailedDeletes} stale shortcut(s) undeleted.");
+        }
+
+        return result.Succeeded;
+    }
+
+    public SendToSyncResult SyncSendToShortcutWithResult() =>
+        WindowsSendToService.SyncWithResult(SendToIntegrationEnabled, Strings.ExplorerSendWith);
 }

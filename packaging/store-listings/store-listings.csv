@@ -7,7 +7,7 @@ ar,ar,rtl,false,TotalDrop,أرسل الملفات مباشرة إلى جهاز �
 
 يعمل عبر الإنترنت. عندما يتعذر على الجهازين الوصول أحدهما إلى الآخر مباشرة، يمر النقل المشفّر عبر خادم الترحيل، الذي لا يستطيع قراءته.
 
-يرى خادم الالتقاء وخادم الترحيل وخادم STUN التابع لـ Cloudflare عنوان IP الخاص بك، وكذلك الجهاز الآخر عند الاتصال المباشر (ما لم يكن وضع الخصوصية مفعّلًا). لا يرى أي منها أسماء الملفات أو محتواها أو المفاتيح، ولا تحتفظ خوادمنا بأي سجلات. تنتقل الملفات مباشرة بين الجهازين متى أمكن، وإلا فعبر خادم الترحيل؛ وهي مشفّرة بين الطرفين في الحالتين.
+يرى خادم الالتقاء وخادم الترحيل وخادم STUN التابع لـ Cloudflare عنوان IP الخاص بك، وكذلك الجهاز الآخر عند الاتصال المباشر (ما لم يكن وضع الخصوصية مفعّلًا). لا يرى أي منها أسماء الملفات أو محتواها أو المفاتيح. لا تحتفظ خوادمنا بأي سجلات خاصة بها، لكن Cloudflare، التي تشغّلها، تحتفظ بعيّنة من الطلبات مع عناوين IP مدة لا تقل عن 31 يومًا. تنتقل الملفات مباشرة بين الجهازين متى أمكن، وإلا فعبر خادم الترحيل؛ وهي مشفّرة بين الطرفين في الحالتين.
 
 تبقى الرموز وكلمات التحقق بالإنجليزية في كل اللغات، حتى يعرض جهازان بلغتين مختلفتين الكلمات نفسها.
 
@@ -22,7 +22,7 @@ bn,bn,ltr,false,TotalDrop,"ফাইল সরাসরি অন্য ডি�
 
 ইন্টারনেটের মাধ্যমে কাজ করে। ডিভাইসগুলো সরাসরি একে অপরের কাছে পৌঁছাতে না পারলে এনক্রিপ্ট করা ট্রান্সফার রিলে সার্ভারের মধ্য দিয়ে যায়, যা এটি পড়তে পারে না।
 
-সংযোগকারী সার্ভার, রিলে সার্ভার ও Cloudflare-এর STUN সার্ভার আপনার IP ঠিকানা দেখে, আর সরাসরি সংযোগ হলে অন্য ডিভাইসও দেখে (গোপনীয়তা মোড চালু না থাকলে)। এদের কেউই ফাইলের নাম, বিষয়বস্তু বা কী দেখে না, আর আমাদের সার্ভার কোনো লগ রাখে না। সম্ভব হলে ফাইল সরাসরি ডিভাইসগুলোর মধ্যে যায়, না হলে রিলে সার্ভারের মধ্য দিয়ে; দুই ক্ষেত্রেই সেগুলো এন্ড-টু-এন্ড এনক্রিপ্টেড থাকে।
+সংযোগকারী সার্ভার, রিলে সার্ভার ও Cloudflare-এর STUN সার্ভার আপনার IP ঠিকানা দেখে, আর সরাসরি সংযোগ হলে অন্য ডিভাইসও দেখে (গোপনীয়তা মোড চালু না থাকলে)। এদের কেউই ফাইলের নাম, বিষয়বস্তু বা কী দেখে না। আমাদের সার্ভার নিজে কোনো লগ রাখে না, তবে যে Cloudflare সেগুলো চালায়, সেটি IP ঠিকানাসহ অনুরোধের একটি নমুনা অন্তত 31 দিন রাখে। সম্ভব হলে ফাইল সরাসরি ডিভাইসগুলোর মধ্যে যায়, না হলে রিলে সার্ভারের মধ্য দিয়ে; দুই ক্ষেত্রেই সেগুলো এন্ড-টু-এন্ড এনক্রিপ্টেড থাকে।
 
 কোড ও যাচাইয়ের শব্দ সব ভাষাতেই ইংরেজিতে থাকে, যাতে ভিন্ন ভাষার দুটি ডিভাইস একই শব্দ দেখায়।
 
@@ -37,7 +37,7 @@ Koncové šifrování. Žádný účet, e-mail ani telefonní číslo.
 
 Funguje přes internet. Když se zařízení nemohou spojit přímo, šifrovaný přenos jde přes zprostředkující server, který ho nemůže přečíst.
 
-Server pro navázání spojení, zprostředkující server a STUN server Cloudflare vidí vaši IP adresu, stejně jako druhé zařízení při přímém spojení (pokud není zapnutý režim soukromí). Žádný z nich nevidí názvy souborů, jejich obsah ani klíče a naše servery nevedou záznamy. Soubory jdou přímo mezi zařízeními, když to jde, jinak přes zprostředkující server; v obou případech jsou koncově šifrované.
+Server pro navázání spojení, zprostředkující server a STUN server Cloudflare vidí vaši IP adresu, stejně jako druhé zařízení při přímém spojení (pokud není zapnutý režim soukromí). Žádný z nich nevidí názvy souborů, jejich obsah ani klíče. Naše servery samy nevedou záznamy, ale Cloudflare, který je provozuje, uchovává vzorek požadavků s IP adresami nejméně 31 dní. Soubory jdou přímo mezi zařízeními, když to jde, jinak přes zprostředkující server; v obou případech jsou koncově šifrované.
 
 Kódy a ověřovací slova jsou v každém jazyce v angličtině, aby dvě zařízení v různých jazycích zobrazovala stejná slova.
 
@@ -52,7 +52,7 @@ End-to-end-krypteret. Ingen konto, ingen e-mail, intet telefonnummer.
 
 Virker over internettet. Når enhederne ikke kan nå hinanden direkte, går den krypterede overførsel gennem relæserveren, som ikke kan læse den.
 
-Mødeserveren, relæserveren og Cloudflares STUN-server ser din IP-adresse, og det gør den anden enhed også, når I forbinder direkte (medmindre privatlivstilstand er slået til). Ingen af dem ser filnavne, indhold eller nøgler, og vores servere gemmer ingen logs. Filerne går direkte mellem enhederne, når det er muligt, ellers gennem relæserveren; de er end-to-end-krypterede i begge tilfælde.
+Mødeserveren, relæserveren og Cloudflares STUN-server ser din IP-adresse, og det gør den anden enhed også, når I forbinder direkte (medmindre privatlivstilstand er slået til). Ingen af dem ser filnavne, indhold eller nøgler. Vores servere gemmer ingen logs selv, men Cloudflare, som driver dem, gemmer et udsnit af anmodningerne med IP-adresser i mindst 31 dage. Filerne går direkte mellem enhederne, når det er muligt, ellers gennem relæserveren; de er end-to-end-krypterede i begge tilfælde.
 
 Koder og bekræftelsesord er altid på engelsk, så to enheder på forskellige sprog viser de samme ord.
 
@@ -67,7 +67,7 @@ Ende-zu-Ende-verschlüsselt. Kein Konto, keine E-Mail, keine Telefonnummer.
 
 Funktioniert über das Internet. Wenn die Geräte einander nicht direkt erreichen, läuft die verschlüsselte Übertragung über den Relay-Server, der sie nicht lesen kann.
 
-Der Vermittlungsserver, der Relay-Server und der STUN-Server von Cloudflare sehen Ihre IP-Adresse, bei einer direkten Verbindung auch das andere Gerät (außer im Privatsphäre-Modus). Keiner von ihnen sieht Dateinamen, Inhalte oder Schlüssel, und unsere Server speichern keine Protokolle. Dateien gehen nach Möglichkeit direkt zwischen den Geräten, sonst über den Relay-Server; in beiden Fällen sind sie Ende-zu-Ende-verschlüsselt.
+Der Vermittlungsserver, der Relay-Server und der STUN-Server von Cloudflare sehen Ihre IP-Adresse, bei einer direkten Verbindung auch das andere Gerät (außer im Privatsphäre-Modus). Keiner von ihnen sieht Dateinamen, Inhalte oder Schlüssel. Unsere Server speichern selbst keine Protokolle, aber Cloudflare, das sie betreibt, speichert mindestens 31 Tage lang eine Stichprobe der Anfragen mit IP-Adressen. Dateien gehen nach Möglichkeit direkt zwischen den Geräten, sonst über den Relay-Server; in beiden Fällen sind sie Ende-zu-Ende-verschlüsselt.
 
 Codes und Prüfwörter sind in jeder Sprache auf Englisch, damit zwei Geräte mit unterschiedlicher Sprache dieselben Wörter anzeigen.
 
@@ -82,7 +82,7 @@ el,el,ltr,false,TotalDrop,"Στείλτε αρχεία απευθείας σε �
 
 Λειτουργεί μέσω διαδικτύου. Όταν οι συσκευές δεν μπορούν να συνδεθούν απευθείας, η κρυπτογραφημένη μεταφορά περνά από τον διακομιστή αναμετάδοσης, που δεν μπορεί να τη διαβάσει.
 
-Ο διακομιστής συνάντησης, ο διακομιστής αναμετάδοσης και ο διακομιστής STUN της Cloudflare βλέπουν τη διεύθυνση IP σας, όπως και η άλλη συσκευή όταν συνδέεστε απευθείας (εκτός αν η λειτουργία απορρήτου είναι ενεργή). Κανένας τους δεν βλέπει ονόματα αρχείων, περιεχόμενο ή κλειδιά, και οι διακομιστές μας δεν κρατούν αρχεία καταγραφής. Τα αρχεία πηγαίνουν απευθείας μεταξύ των συσκευών όταν είναι δυνατό, αλλιώς μέσω του διακομιστή αναμετάδοσης· σε κάθε περίπτωση είναι κρυπτογραφημένα από άκρο σε άκρο.
+Ο διακομιστής συνάντησης, ο διακομιστής αναμετάδοσης και ο διακομιστής STUN της Cloudflare βλέπουν τη διεύθυνση IP σας, όπως και η άλλη συσκευή όταν συνδέεστε απευθείας (εκτός αν η λειτουργία απορρήτου είναι ενεργή). Κανένας τους δεν βλέπει ονόματα αρχείων, περιεχόμενο ή κλειδιά. Οι διακομιστές μας δεν κρατούν δικά τους αρχεία καταγραφής, αλλά η Cloudflare, που τους λειτουργεί, κρατά ένα δείγμα των αιτημάτων με διευθύνσεις IP για τουλάχιστον 31 ημέρες. Τα αρχεία πηγαίνουν απευθείας μεταξύ των συσκευών όταν είναι δυνατό, αλλιώς μέσω του διακομιστή αναμετάδοσης· σε κάθε περίπτωση είναι κρυπτογραφημένα από άκρο σε άκρο.
 
 Οι κωδικοί και οι λέξεις επαλήθευσης είναι πάντα στα αγγλικά, ώστε δύο συσκευές σε διαφορετικές γλώσσες να δείχνουν τις ίδιες λέξεις.
 
@@ -97,7 +97,7 @@ End-to-end encrypted. No account, no email, no phone number.
 
 Works across the internet. When the devices cannot reach each other directly, the encrypted transfer goes through the relay, which cannot read it.
 
-The rendezvous server, the relay and Cloudflare's STUN server see your IP address, and so does the other device when you connect directly (unless privacy mode is on). None of them sees file names, contents or keys, and our servers keep no logs. Files go directly between the devices when they can, otherwise through the relay; they are encrypted end to end either way.
+The rendezvous server, the relay and Cloudflare's STUN server see your IP address, and so does the other device when you connect directly (unless privacy mode is on). None of them sees file names, contents or keys. Our servers keep no logs of their own, but Cloudflare, which runs them, keeps a sample of requests with IP addresses for at least 31 days. Files go directly between the devices when they can, otherwise through the relay; they are encrypted end to end either way.
 
 Codes and verification words are in English in every language, so two devices set to different languages show the same words.
 
@@ -112,7 +112,7 @@ Cifrado de extremo a extremo. Sin cuenta, sin correo electrónico, sin número d
 
 Funciona a través de internet. Cuando los dispositivos no pueden conectarse directamente, la transferencia cifrada pasa por el servidor de retransmisión, que no puede leerla.
 
-El servidor de encuentro, el servidor de retransmisión y el servidor STUN de Cloudflare ven tu dirección IP, y también el otro dispositivo cuando la conexión es directa (salvo que el modo privacidad esté activado). Ninguno ve los nombres de los archivos, su contenido ni las claves, y nuestros servidores no guardan registros. Los archivos van directamente entre los dispositivos cuando es posible y, si no, a través del servidor de retransmisión; en ambos casos están cifrados de extremo a extremo.
+El servidor de encuentro, el servidor de retransmisión y el servidor STUN de Cloudflare ven tu dirección IP, y también el otro dispositivo cuando la conexión es directa (salvo que el modo privacidad esté activado). Ninguno ve los nombres de los archivos, su contenido ni las claves. Nuestros servidores no guardan registros propios, pero Cloudflare, que los opera, conserva una muestra de las solicitudes con direcciones IP durante al menos 31 días. Los archivos van directamente entre los dispositivos cuando es posible y, si no, a través del servidor de retransmisión; en ambos casos están cifrados de extremo a extremo.
 
 Los códigos y las palabras de verificación están siempre en inglés, para que dos dispositivos en idiomas distintos muestren las mismas palabras.
 
@@ -127,7 +127,7 @@ fa,fa,rtl,false,TotalDrop,فایل‌ها را مستقیم به دستگاهی 
 
 از طریق اینترنت کار می‌کند. وقتی دستگاه‌ها نتوانند مستقیما به هم برسند، انتقال رمزگذاری‌شده از سرور رله می‌گذرد که نمی‌تواند آن را بخواند.
 
-سرور هماهنگی، سرور رله و سرور STUN شرکت Cloudflare نشانی IP شما را می‌بینند، و وقتی مستقیم وصل می‌شوید دستگاه دیگر هم آن را می‌بیند (مگر اینکه حالت حریم خصوصی روشن باشد). هیچ‌کدام نام فایلها، محتوا یا کلیدها را نمی‌بینند و سرورهای ما هیچ گزارشی نگه نمی‌دارند. فایل‌ها هر وقت ممکن باشد مستقیما بین دستگاه‌ها جابجا می‌شوند و در غیر این صورت از سرور رله می‌گذرند؛ در هر دو حالت رمزگذاری سرتاسری دارند.
+سرور هماهنگی، سرور رله و سرور STUN شرکت Cloudflare نشانی IP شما را می‌بینند، و وقتی مستقیم وصل می‌شوید دستگاه دیگر هم آن را می‌بیند (مگر اینکه حالت حریم خصوصی روشن باشد). هیچ‌کدام نام فایلها، محتوا یا کلیدها را نمی‌بینند. سرورهای ما خودشان هیچ گزارشی نگه نمی‌دارند، اما Cloudflare که آن‌ها را اجرا می‌کند، نمونه‌ای از درخواست‌ها را همراه با نشانی‌های IP به مدت دست‌کم 31 روز نگه می‌دارد. فایل‌ها هر وقت ممکن باشد مستقیما بین دستگاه‌ها جابجا می‌شوند و در غیر این صورت از سرور رله می‌گذرند؛ در هر دو حالت رمزگذاری سرتاسری دارند.
 
 کدها و کلمات تأیید در همه زبان‌ها انگلیسی می‌مانند تا دو دستگاه با زبان‌های متفاوت همان کلمات را نشان دهند.
 
@@ -142,7 +142,7 @@ Päästä päähän salattu. Ei tiliä, ei sähköpostia, ei puhelinnumeroa.
 
 Toimii internetin yli. Kun laitteet eivät tavoita toisiaan suoraan, salattu siirto kulkee välityspalvelimen kautta, joka ei voi lukea sitä.
 
-Kohtauspalvelin, välityspalvelin ja Cloudflaren STUN-palvelin näkevät IP-osoitteesi, ja niin näkee myös toinen laite, kun yhdistätte suoraan (ellei yksityisyystila ole käytössä). Mikään niistä ei näe tiedostojen nimiä, sisältöä tai avaimia, eivätkä palvelimemme tallenna lokeja. Tiedostot kulkevat suoraan laitteiden välillä aina kun mahdollista, muuten välityspalvelimen kautta; ne ovat päästä päähän salattuja kummassakin tapauksessa.
+Kohtauspalvelin, välityspalvelin ja Cloudflaren STUN-palvelin näkevät IP-osoitteesi, ja niin näkee myös toinen laite, kun yhdistätte suoraan (ellei yksityisyystila ole käytössä). Mikään niistä ei näe tiedostojen nimiä, sisältöä tai avaimia. Palvelimemme eivät itse tallenna lokeja, mutta niitä ylläpitävä Cloudflare säilyttää otoksen pyynnöistä IP-osoitteineen vähintään 31 päivää. Tiedostot kulkevat suoraan laitteiden välillä aina kun mahdollista, muuten välityspalvelimen kautta; ne ovat päästä päähän salattuja kummassakin tapauksessa.
 
 Koodit ja tarkistussanat ovat aina englanniksi, jotta eri kielille asetetut laitteet näyttävät samat sanat.
 
@@ -157,7 +157,7 @@ Chiffré de bout en bout. Pas de compte, pas d'e-mail, pas de numéro de télép
 
 Fonctionne via Internet. Quand les appareils ne peuvent pas se joindre directement, le transfert chiffré passe par le serveur relais, qui ne peut pas le lire.
 
-Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés, et nos serveurs ne conservent aucun journal. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.
+Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés. Nos serveurs ne conservent eux-mêmes aucun journal, mais Cloudflare, qui les fait fonctionner, conserve un échantillon des requêtes avec les adresses IP pendant au moins 31 jours. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.
 
 Les codes et les mots de vérification restent en anglais dans toutes les langues, pour que deux appareils réglés dans des langues différentes affichent les mêmes mots.
 
@@ -172,7 +172,7 @@ he,he,rtl,false,TotalDrop,"שליחת קבצים ישירות למכשיר אח�
 
 עובד דרך האינטרנט. כשהמכשירים לא יכולים להגיע זה לזה ישירות, ההעברה המוצפנת עוברת דרך שרת הממסר, שאינו יכול לקרוא אותה.
 
-שרת המפגש, שרת הממסר ושרת ה־STUN של Cloudflare רואים את כתובת ה־IP שלך, וכך גם המכשיר השני כשמתחברים ישירות (אלא אם מצב פרטיות פועל). אף אחד מהם לא רואה שמות קבצים, תוכן או מפתחות, והשרתים שלנו לא שומרים יומנים. הקבצים עוברים ישירות בין המכשירים כשאפשר, ואחרת דרך שרת הממסר; בכל מקרה הם מוצפנים מקצה לקצה.
+שרת המפגש, שרת הממסר ושרת ה־STUN של Cloudflare רואים את כתובת ה־IP שלך, וכך גם המכשיר השני כשמתחברים ישירות (אלא אם מצב פרטיות פועל). אף אחד מהם לא רואה שמות קבצים, תוכן או מפתחות. השרתים שלנו לא שומרים יומנים משלהם, אבל Cloudflare, שמפעילה אותם, שומרת מדגם של הבקשות עם כתובות ה־IP למשך 31 ימים לפחות. הקבצים עוברים ישירות בין המכשירים כשאפשר, ואחרת דרך שרת הממסר; בכל מקרה הם מוצפנים מקצה לקצה.
 
 קודים ומילות אימות נשארים באנגלית בכל שפה, כדי ששני מכשירים בשפות שונות יציגו את אותן מילים.
 
@@ -187,7 +187,7 @@ hi,hi,ltr,false,TotalDrop,"फ़ाइलें सीधे दूसरे �
 
 इंटरनेट पर काम करता है। जब डिवाइस सीधे एक-दूसरे तक नहीं पहुँच पाते, तो एन्क्रिप्टेड ट्रांसफ़र रिले सर्वर से होकर जाता है, जो उसे पढ़ नहीं सकता।
 
-संपर्क सर्वर, रिले सर्वर और Cloudflare का STUN सर्वर आपका IP पता देखते हैं, और सीधे कनेक्ट होने पर दूसरा डिवाइस भी देखता है (जब तक निजता मोड चालू न हो)। इनमें से कोई भी फ़ाइलों के नाम, सामग्री या कुंजियाँ नहीं देखता, और हमारे सर्वर कोई लॉग नहीं रखते। जब संभव हो, फ़ाइलें सीधे डिवाइस के बीच जाती हैं, नहीं तो रिले सर्वर से होकर; दोनों ही तरह वे एंड-टू-एंड एन्क्रिप्टेड रहती हैं।
+संपर्क सर्वर, रिले सर्वर और Cloudflare का STUN सर्वर आपका IP पता देखते हैं, और सीधे कनेक्ट होने पर दूसरा डिवाइस भी देखता है (जब तक निजता मोड चालू न हो)। इनमें से कोई भी फ़ाइलों के नाम, सामग्री या कुंजियाँ नहीं देखता। हमारे सर्वर अपना कोई लॉग नहीं रखते, लेकिन उन्हें चलाने वाला Cloudflare IP पतों के साथ अनुरोधों का एक नमूना कम से कम 31 दिन रखता है। जब संभव हो, फ़ाइलें सीधे डिवाइस के बीच जाती हैं, नहीं तो रिले सर्वर से होकर; दोनों ही तरह वे एंड-टू-एंड एन्क्रिप्टेड रहती हैं।
 
 कोड और सत्यापन शब्द हर भाषा में अंग्रेज़ी में रहते हैं, ताकि अलग-अलग भाषाओं वाले दो डिवाइस एक जैसे शब्द दिखाएँ।
 
@@ -202,7 +202,7 @@ Végpontok közötti titkosítás. Nincs fiók, e-mail-cím vagy telefonszám.
 
 Az interneten keresztül működik. Ha az eszközök nem érik el egymást közvetlenül, a titkosított átvitel a továbbító szerveren megy át, amely nem tudja elolvasni.
 
-A találkozási szerver, a továbbító szerver és a Cloudflare STUN-szervere látja az IP-címedet, és közvetlen kapcsolatnál a másik eszköz is (hacsak nincs bekapcsolva az adatvédelmi mód). Egyikük sem látja a fájlneveket, a tartalmat vagy a kulcsokat, és a szervereink nem naplóznak. A fájlok, ha lehet, közvetlenül mennek az eszközök között, ha nem, a továbbító szerveren át; végpontok közötti titkosítással mindkét esetben.
+A találkozási szerver, a továbbító szerver és a Cloudflare STUN-szervere látja az IP-címedet, és közvetlen kapcsolatnál a másik eszköz is (hacsak nincs bekapcsolva az adatvédelmi mód). Egyikük sem látja a fájlneveket, a tartalmat vagy a kulcsokat. A szervereink maguk nem naplóznak, de az őket üzemeltető Cloudflare legalább 31 napig megőrzi a kérések egy mintáját az IP-címekkel együtt. A fájlok, ha lehet, közvetlenül mennek az eszközök között, ha nem, a továbbító szerveren át; végpontok közötti titkosítással mindkét esetben.
 
 A kódok és az ellenőrző szavak minden nyelven angolul jelennek meg, hogy a különböző nyelvű eszközök ugyanazokat a szavakat mutassák.
 
@@ -217,7 +217,7 @@ Terenkripsi end-to-end. Tanpa akun, email, atau nomor telepon.
 
 Berfungsi melalui internet. Jika perangkat tidak dapat saling terhubung langsung, transfer terenkripsi melewati server relai, yang tidak dapat membacanya.
 
-Server pertemuan, server relai, dan server STUN Cloudflare melihat alamat IP Anda, begitu pula perangkat lain saat Anda terhubung langsung (kecuali mode privasi aktif). Tidak satu pun dari mereka melihat nama file, isi, atau kunci, dan server kami tidak menyimpan log. File dikirim langsung antarperangkat jika memungkinkan, jika tidak melalui server relai; keduanya tetap terenkripsi end-to-end.
+Server pertemuan, server relai, dan server STUN Cloudflare melihat alamat IP Anda, begitu pula perangkat lain saat Anda terhubung langsung (kecuali mode privasi aktif). Tidak satu pun dari mereka melihat nama file, isi, atau kunci. Server kami tidak menyimpan log sendiri, tetapi Cloudflare, yang menjalankannya, menyimpan sampel permintaan beserta alamat IP selama sedikitnya 31 hari. File dikirim langsung antarperangkat jika memungkinkan, jika tidak melalui server relai; keduanya tetap terenkripsi end-to-end.
 
 Kode dan kata verifikasi selalu dalam bahasa Inggris, agar dua perangkat dengan bahasa berbeda menampilkan kata yang sama.
 
@@ -232,7 +232,7 @@ Crittografia end-to-end. Nessun account, nessuna email, nessun numero di telefon
 
 Funziona via internet. Quando i dispositivi non riescono a raggiungersi direttamente, il trasferimento crittografato passa dal server di inoltro, che non può leggerlo.
 
-Il server di incontro, il server di inoltro e il server STUN di Cloudflare vedono il tuo indirizzo IP, e così anche l'altro dispositivo quando vi connettete direttamente (a meno che la modalità privacy sia attiva). Nessuno di loro vede i nomi dei file, i contenuti o le chiavi, e i nostri server non conservano log. I file passano direttamente tra i dispositivi quando possibile, altrimenti tramite il server di inoltro; in entrambi i casi sono crittografati end-to-end.
+Il server di incontro, il server di inoltro e il server STUN di Cloudflare vedono il tuo indirizzo IP, e così anche l'altro dispositivo quando vi connettete direttamente (a meno che la modalità privacy sia attiva). Nessuno di loro vede i nomi dei file, i contenuti o le chiavi. I nostri server non conservano log propri, ma Cloudflare, che li gestisce, conserva un campione delle richieste con gli indirizzi IP per almeno 31 giorni. I file passano direttamente tra i dispositivi quando possibile, altrimenti tramite il server di inoltro; in entrambi i casi sono crittografati end-to-end.
 
 I codici e le parole di verifica restano in inglese in ogni lingua, così due dispositivi impostati su lingue diverse mostrano le stesse parole.
 
@@ -247,7 +247,7 @@ ja,ja,ltr,false,TotalDrop,ファイルを別のデバイスへ直接送信。エ
 
 インターネット経由で使えます。デバイス同士が直接つながらない場合、暗号化された転送はリレーを経由します。リレーは内容を読めません。
 
-仲介サーバー、リレー、Cloudflare の STUN サーバーにはあなたの IP アドレスが見えます。直接接続した場合は相手のデバイスにも見えます（プライバシーモードがオンの場合を除く）。いずれもファイル名、内容、鍵は見えず、私たちのサーバーはログを残しません。ファイルは可能であればデバイス間で直接、そうでなければリレーを経由して送られます。どちらの場合もエンドツーエンドで暗号化されます。
+仲介サーバー、リレー、Cloudflare の STUN サーバーにはあなたの IP アドレスが見えます。直接接続した場合は相手のデバイスにも見えます（プライバシーモードがオンの場合を除く）。いずれもファイル名、内容、鍵は見えません。私たちのサーバー自身はログを残しませんが、サーバーを運用する Cloudflare は IP アドレスを含むリクエストのサンプルを少なくとも 31 日間保持します。ファイルは可能であればデバイス間で直接、そうでなければリレーを経由して送られます。どちらの場合もエンドツーエンドで暗号化されます。
 
 コードと確認用の単語はどの言語でも英語のままです。言語の異なるデバイス同士でも同じ単語が表示されるようにするためです。
 
@@ -262,7 +262,7 @@ ko,ko,ltr,false,TotalDrop,다른 기기로 파일을 바로 보내세요. 종단
 
 인터넷을 통해 작동합니다. 기기끼리 직접 연결할 수 없으면 암호화된 전송은 릴레이를 거치며, 릴레이는 내용을 읽을 수 없습니다.
 
-중개 서버, 릴레이, Cloudflare의 STUN 서버는 내 IP 주소를 볼 수 있으며, 직접 연결할 때는 상대 기기도 볼 수 있습니다(개인정보 보호 모드가 켜져 있지 않은 경우). 이들 중 어느 것도 파일 이름, 내용, 키를 볼 수 없으며, 저희 서버는 로그를 남기지 않습니다. 파일은 가능하면 기기 간에 직접 전송되고, 그렇지 않으면 릴레이를 거칩니다. 어느 경우든 종단간 암호화됩니다.
+중개 서버, 릴레이, Cloudflare의 STUN 서버는 내 IP 주소를 볼 수 있으며, 직접 연결할 때는 상대 기기도 볼 수 있습니다(개인정보 보호 모드가 켜져 있지 않은 경우). 이들 중 어느 것도 파일 이름, 내용, 키를 볼 수 없습니다. 저희 서버는 자체 로그를 남기지 않지만, 서버를 운영하는 Cloudflare는 IP 주소가 포함된 요청 표본을 최소 31일 동안 보관합니다. 파일은 가능하면 기기 간에 직접 전송되고, 그렇지 않으면 릴레이를 거칩니다. 어느 경우든 종단간 암호화됩니다.
 
 코드와 확인 단어는 어떤 언어에서도 영어로 표시됩니다. 언어가 다른 두 기기에서도 같은 단어가 보입니다.
 
@@ -277,7 +277,7 @@ Disulitkan hujung ke hujung. Tiada akaun, e-mel atau nombor telefon.
 
 Berfungsi melalui internet. Apabila peranti tidak dapat berhubung secara terus, pemindahan yang disulitkan melalui pelayan geganti, yang tidak dapat membacanya.
 
-Pelayan pertemuan, pelayan geganti dan pelayan STUN Cloudflare melihat alamat IP anda, begitu juga peranti lain apabila anda bersambung secara terus (kecuali mod privasi dihidupkan). Tiada satu pun daripadanya melihat nama fail, kandungan atau kunci, dan pelayan kami tidak menyimpan log. Fail bergerak terus antara peranti apabila boleh, jika tidak melalui pelayan geganti; kedua-duanya tetap disulitkan hujung ke hujung.
+Pelayan pertemuan, pelayan geganti dan pelayan STUN Cloudflare melihat alamat IP anda, begitu juga peranti lain apabila anda bersambung secara terus (kecuali mod privasi dihidupkan). Tiada satu pun daripadanya melihat nama fail, kandungan atau kunci. Pelayan kami tidak menyimpan log sendiri, tetapi Cloudflare, yang mengendalikannya, menyimpan sampel permintaan bersama alamat IP selama sekurang-kurangnya 31 hari. Fail bergerak terus antara peranti apabila boleh, jika tidak melalui pelayan geganti; kedua-duanya tetap disulitkan hujung ke hujung.
 
 Kod dan perkataan pengesahan sentiasa dalam bahasa Inggeris, supaya dua peranti dalam bahasa berbeza menunjukkan perkataan yang sama.
 
@@ -292,7 +292,7 @@ Ende-til-ende-kryptert. Ingen konto, ingen e-post, intet telefonnummer.
 
 Fungerer over internett. Når enhetene ikke når hverandre direkte, går den krypterte overføringen gjennom reléserveren, som ikke kan lese den.
 
-Møteserveren, reléserveren og Cloudflares STUN-server ser IP-adressen din, og det gjør også den andre enheten når dere kobler direkte (med mindre personvernmodus er på). Ingen av dem ser filnavn, innhold eller nøkler, og serverne våre lagrer ingen logger. Filene går direkte mellom enhetene når det er mulig, ellers gjennom reléserveren; de er ende-til-ende-kryptert uansett.
+Møteserveren, reléserveren og Cloudflares STUN-server ser IP-adressen din, og det gjør også den andre enheten når dere kobler direkte (med mindre personvernmodus er på). Ingen av dem ser filnavn, innhold eller nøkler. Serverne våre lagrer ingen egne logger, men Cloudflare, som driver dem, lagrer et utvalg av forespørslene med IP-adresser i minst 31 dager. Filene går direkte mellom enhetene når det er mulig, ellers gjennom reléserveren; de er ende-til-ende-kryptert uansett.
 
 Koder og bekreftelsesord er alltid på engelsk, slik at to enheter med ulike språk viser de samme ordene.
 
@@ -307,7 +307,7 @@ End-to-end versleuteld. Geen account, geen e-mail, geen telefoonnummer.
 
 Werkt via het internet. Als de apparaten elkaar niet rechtstreeks kunnen bereiken, gaat de versleutelde overdracht via de relayserver, die haar niet kan lezen.
 
-De ontmoetingsserver, de relayserver en de STUN-server van Cloudflare zien je IP-adres, en het andere apparaat ook bij een rechtstreekse verbinding (tenzij de privacymodus aan staat). Geen van hen ziet bestandsnamen, inhoud of sleutels, en onze servers houden geen logboeken bij. Bestanden gaan waar mogelijk rechtstreeks tussen de apparaten, anders via de relayserver; in beide gevallen zijn ze end-to-end versleuteld.
+De ontmoetingsserver, de relayserver en de STUN-server van Cloudflare zien je IP-adres, en het andere apparaat ook bij een rechtstreekse verbinding (tenzij de privacymodus aan staat). Geen van hen ziet bestandsnamen, inhoud of sleutels. Onze servers houden zelf geen logboeken bij, maar Cloudflare, dat ze draait, bewaart minstens 31 dagen een steekproef van de verzoeken met IP-adressen. Bestanden gaan waar mogelijk rechtstreeks tussen de apparaten, anders via de relayserver; in beide gevallen zijn ze end-to-end versleuteld.
 
 Codes en verificatiewoorden zijn in elke taal Engels, zodat twee apparaten in verschillende talen dezelfde woorden tonen.
 
@@ -322,7 +322,7 @@ Szyfrowanie end-to-end. Bez konta, e-maila i numeru telefonu.
 
 Działa przez internet. Gdy urządzenia nie mogą połączyć się bezpośrednio, zaszyfrowany transfer przechodzi przez serwer pośredniczący, który nie może go odczytać.
 
-Serwer spotkań, serwer pośredniczący i serwer STUN Cloudflare widzą twój adres IP, podobnie jak drugie urządzenie przy połączeniu bezpośrednim (chyba że włączony jest tryb prywatności). Żaden z nich nie widzi nazw plików, ich zawartości ani kluczy, a nasze serwery nie prowadzą logów. Pliki trafiają bezpośrednio między urządzeniami, gdy to możliwe, a w przeciwnym razie przez serwer pośredniczący; w obu przypadkach są szyfrowane end-to-end.
+Serwer spotkań, serwer pośredniczący i serwer STUN Cloudflare widzą twój adres IP, podobnie jak drugie urządzenie przy połączeniu bezpośrednim (chyba że włączony jest tryb prywatności). Żaden z nich nie widzi nazw plików, ich zawartości ani kluczy. Nasze serwery same nie prowadzą logów, ale obsługujący je Cloudflare przechowuje próbkę żądań z adresami IP przez co najmniej 31 dni. Pliki trafiają bezpośrednio między urządzeniami, gdy to możliwe, a w przeciwnym razie przez serwer pośredniczący; w obu przypadkach są szyfrowane end-to-end.
 
 Kody i słowa weryfikacyjne są zawsze po angielsku, aby dwa urządzenia w różnych językach pokazywały te same słowa.
 
@@ -337,7 +337,7 @@ Criptografia de ponta a ponta. Sem conta, sem e-mail, sem número de telefone.
 
 Funciona pela internet. Quando os dispositivos não conseguem se alcançar diretamente, a transferência criptografada passa pelo servidor de retransmissão, que não consegue lê-la.
 
-O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem seu endereço IP, e o outro dispositivo também vê quando vocês se conectam diretamente (a menos que o modo de privacidade esteja ativado). Nenhum deles vê nomes de arquivos, conteúdos ou chaves, e nossos servidores não guardam registros. Os arquivos vão diretamente entre os dispositivos quando possível; caso contrário, passam pelo servidor de retransmissão. Nos dois casos, têm criptografia de ponta a ponta.
+O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem seu endereço IP, e o outro dispositivo também vê quando vocês se conectam diretamente (a menos que o modo de privacidade esteja ativado). Nenhum deles vê nomes de arquivos, conteúdos ou chaves. Nossos servidores não guardam registros próprios, mas a Cloudflare, que os opera, guarda uma amostra das solicitações com endereços IP por pelo menos 31 dias. Os arquivos vão diretamente entre os dispositivos quando possível; caso contrário, passam pelo servidor de retransmissão. Nos dois casos, têm criptografia de ponta a ponta.
 
 Códigos e palavras de verificação ficam sempre em inglês, para que dois dispositivos em idiomas diferentes mostrem as mesmas palavras.
 
@@ -352,7 +352,7 @@ Encriptação ponto a ponto. Sem conta, sem e-mail, sem número de telefone.
 
 Funciona através da Internet. Quando os dispositivos não conseguem comunicar diretamente, a transferência encriptada passa pelo servidor de retransmissão, que não a consegue ler.
 
-O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem o seu endereço IP, tal como o outro dispositivo quando há uma ligação direta (a não ser que o modo de privacidade esteja ativado). Nenhum deles vê nomes de ficheiros, conteúdos ou chaves, e os nossos servidores não guardam registos. Os ficheiros vão diretamente entre os dispositivos sempre que possível; caso contrário, passam pelo servidor de retransmissão. Em ambos os casos, têm encriptação ponto a ponto.
+O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem o seu endereço IP, tal como o outro dispositivo quando há uma ligação direta (a não ser que o modo de privacidade esteja ativado). Nenhum deles vê nomes de ficheiros, conteúdos ou chaves. Os nossos servidores não guardam registos próprios, mas a Cloudflare, que os opera, guarda uma amostra dos pedidos com endereços IP durante pelo menos 31 dias. Os ficheiros vão diretamente entre os dispositivos sempre que possível; caso contrário, passam pelo servidor de retransmissão. Em ambos os casos, têm encriptação ponto a ponto.
 
 Os códigos e as palavras de verificação estão sempre em inglês, para que dois dispositivos em idiomas diferentes mostrem as mesmas palavras.
 
@@ -367,7 +367,7 @@ Criptat end-to-end. Fără cont, fără e-mail, fără număr de telefon.
 
 Funcționează prin internet. Când dispozitivele nu se pot conecta direct, transferul criptat trece prin serverul releu, care nu îl poate citi.
 
-Serverul de întâlnire, serverul releu și serverul STUN al Cloudflare vă văd adresa IP, la fel și celălalt dispozitiv când vă conectați direct (dacă modul de confidențialitate nu este activat). Niciunul nu vede numele fișierelor, conținutul sau cheile, iar serverele noastre nu păstrează jurnale. Fișierele merg direct între dispozitive când se poate, altfel prin serverul releu; în ambele cazuri sunt criptate end-to-end.
+Serverul de întâlnire, serverul releu și serverul STUN al Cloudflare vă văd adresa IP, la fel și celălalt dispozitiv când vă conectați direct (dacă modul de confidențialitate nu este activat). Niciunul nu vede numele fișierelor, conținutul sau cheile. Serverele noastre nu păstrează jurnale proprii, dar Cloudflare, care le operează, păstrează un eșantion al cererilor, cu adresele IP, timp de cel puțin 31 de zile. Fișierele merg direct între dispozitive când se poate, altfel prin serverul releu; în ambele cazuri sunt criptate end-to-end.
 
 Codurile și cuvintele de verificare sunt mereu în engleză, ca două dispozitive în limbi diferite să arate aceleași cuvinte.
 
@@ -382,7 +382,7 @@ ru,ru,ltr,false,TotalDrop,Отправляйте файлы прямо на др
 
 Работает через интернет. Если устройства не могут связаться напрямую, зашифрованная передача идёт через ретранслятор, который не может её прочитать.
 
-Сервер встречи, ретранслятор и STUN-сервер Cloudflare видят ваш IP-адрес, как и другое устройство при прямом подключении (если не включён режим конфиденциальности). Никто из них не видит имена файлов, их содержимое или ключи, а наши серверы не ведут журналов. Файлы идут напрямую между устройствами, когда это возможно, а иначе через ретранслятор; в обоих случаях они защищены сквозным шифрованием.
+Сервер встречи, ретранслятор и STUN-сервер Cloudflare видят ваш IP-адрес, как и другое устройство при прямом подключении (если не включён режим конфиденциальности). Никто из них не видит имена файлов, их содержимое или ключи. Наши серверы не ведут собственных журналов, но Cloudflare, который их обслуживает, хранит выборку запросов с IP-адресами не менее 31 дня. Файлы идут напрямую между устройствами, когда это возможно, а иначе через ретранслятор; в обоих случаях они защищены сквозным шифрованием.
 
 Коды и проверочные слова всегда на английском, чтобы два устройства с разными языками показывали одинаковые слова.
 
@@ -397,7 +397,7 @@ End-to-end-krypterat. Inget konto, ingen e-post, inget telefonnummer.
 
 Fungerar över internet. När enheterna inte når varandra direkt går den krypterade överföringen via reläservern, som inte kan läsa den.
 
-Mötesservern, reläservern och Cloudflares STUN-server ser din IP-adress, och det gör även den andra enheten när ni ansluter direkt (om inte integritetsläget är på). Ingen av dem ser filnamn, innehåll eller nycklar, och våra servrar sparar inga loggar. Filerna går direkt mellan enheterna när det går, annars via reläservern; de är end-to-end-krypterade i båda fallen.
+Mötesservern, reläservern och Cloudflares STUN-server ser din IP-adress, och det gör även den andra enheten när ni ansluter direkt (om inte integritetsläget är på). Ingen av dem ser filnamn, innehåll eller nycklar. Våra servrar sparar inga egna loggar, men Cloudflare, som driver dem, sparar ett urval av förfrågningarna med IP-adresser i minst 31 dagar. Filerna går direkt mellan enheterna när det går, annars via reläservern; de är end-to-end-krypterade i båda fallen.
 
 Koder och verifieringsord är alltid på engelska, så att två enheter med olika språk visar samma ord.
 
@@ -412,7 +412,7 @@ Imesimbwa fiche kutoka mwanzo hadi mwisho. Hakuna akaunti, barua pepe wala namba
 
 Inafanya kazi kupitia intaneti. Vifaa visipoweza kufikiana moja kwa moja, uhamishaji uliosimbwa fiche hupita kupitia seva ya kati, ambayo haiwezi kuusoma.
 
-Seva ya kukutanisha, seva ya kati na seva ya STUN ya Cloudflare huona anwani yako ya IP, na kifaa kingine pia huiona mnapounganishwa moja kwa moja (isipokuwa hali ya faragha imewashwa). Hakuna kati yao anayeona majina ya faili, maudhui au funguo, na seva zetu hazihifadhi kumbukumbu. Faili husafiri moja kwa moja kati ya vifaa inapowezekana, vinginevyo kupitia seva ya kati; kwa njia zote mbili zimesimbwa fiche kutoka mwanzo hadi mwisho.
+Seva ya kukutanisha, seva ya kati na seva ya STUN ya Cloudflare huona anwani yako ya IP, na kifaa kingine pia huiona mnapounganishwa moja kwa moja (isipokuwa hali ya faragha imewashwa). Hakuna kati yao anayeona majina ya faili, maudhui au funguo. Seva zetu hazihifadhi kumbukumbu zao zenyewe, lakini Cloudflare, inayoziendesha, huhifadhi sampuli ya maombi pamoja na anwani za IP kwa angalau siku 31. Faili husafiri moja kwa moja kati ya vifaa inapowezekana, vinginevyo kupitia seva ya kati; kwa njia zote mbili zimesimbwa fiche kutoka mwanzo hadi mwisho.
 
 Misimbo na maneno ya uthibitisho huwa kwa Kiingereza katika kila lugha, ili vifaa viwili vyenye lugha tofauti vionyeshe maneno yale yale.
 
@@ -427,7 +427,7 @@ th,th,ltr,false,TotalDrop,ส่งไฟล์ตรงไปยังอุป
 
 ทำงานผ่านอินเทอร์เน็ต เมื่ออุปกรณ์เชื่อมต่อกันโดยตรงไม่ได้ การโอนที่เข้ารหัสจะผ่านเซิร์ฟเวอร์รีเลย์ ซึ่งอ่านข้อมูลนั้นไม่ได้
 
-เซิร์ฟเวอร์นัดพบ เซิร์ฟเวอร์รีเลย์ และเซิร์ฟเวอร์ STUN ของ Cloudflare จะเห็นที่อยู่ IP ของคุณ และอุปกรณ์อีกเครื่องก็เห็นด้วยเมื่อเชื่อมต่อโดยตรง (เว้นแต่จะเปิดโหมดความเป็นส่วนตัว) ไม่มีฝ่ายใดเห็นชื่อไฟล์ เนื้อหา หรือคีย์ และเซิร์ฟเวอร์ของเราไม่เก็บบันทึก ไฟล์จะส่งระหว่างอุปกรณ์โดยตรงเมื่อทำได้ ไม่เช่นนั้นจะผ่านเซิร์ฟเวอร์รีเลย์ ไม่ว่าทางใดก็เข้ารหัสตั้งแต่ต้นทางถึงปลายทาง
+เซิร์ฟเวอร์นัดพบ เซิร์ฟเวอร์รีเลย์ และเซิร์ฟเวอร์ STUN ของ Cloudflare จะเห็นที่อยู่ IP ของคุณ และอุปกรณ์อีกเครื่องก็เห็นด้วยเมื่อเชื่อมต่อโดยตรง (เว้นแต่จะเปิดโหมดความเป็นส่วนตัว) ไม่มีฝ่ายใดเห็นชื่อไฟล์ เนื้อหา หรือคีย์ เซิร์ฟเวอร์ของเราไม่เก็บบันทึกของตัวเอง แต่ Cloudflare ซึ่งดำเนินการเซิร์ฟเวอร์เหล่านั้นเก็บตัวอย่างคำขอพร้อมที่อยู่ IP ไว้อย่างน้อย 31 วัน ไฟล์จะส่งระหว่างอุปกรณ์โดยตรงเมื่อทำได้ ไม่เช่นนั้นจะผ่านเซิร์ฟเวอร์รีเลย์ ไม่ว่าทางใดก็เข้ารหัสตั้งแต่ต้นทางถึงปลายทาง
 
 รหัสและคำยืนยันเป็นภาษาอังกฤษในทุกภาษา เพื่อให้อุปกรณ์สองเครื่องที่ใช้ภาษาต่างกันแสดงคำเดียวกัน
 
@@ -442,7 +442,7 @@ Uçtan uca şifreli. Hesap, e-posta, telefon numarası yok.
 
 İnternet üzerinden çalışır. Cihazlar birbirine doğrudan ulaşamazsa şifreli aktarım, içeriği okuyamayan aktarma sunucusundan geçer.
 
-Buluşma sunucusu, aktarma sunucusu ve Cloudflare'in STUN sunucusu IP adresinizi görür; doğrudan bağlandığınızda (gizlilik modu kapalıysa) karşı cihaz da görür. Hiçbiri dosya adlarını, içerikleri ya da anahtarları görmez ve sunucularımız kayıt tutmaz. Dosyalar mümkünse cihazlar arasında doğrudan, değilse aktarma sunucusu üzerinden gider; her iki durumda da uçtan uca şifrelidir.
+Buluşma sunucusu, aktarma sunucusu ve Cloudflare'in STUN sunucusu IP adresinizi görür; doğrudan bağlandığınızda (gizlilik modu kapalıysa) karşı cihaz da görür. Hiçbiri dosya adlarını, içerikleri ya da anahtarları görmez. Sunucularımız kendileri kayıt tutmaz, ama onları çalıştıran Cloudflare, IP adresleriyle birlikte isteklerden bir örneklemi en az 31 gün saklar. Dosyalar mümkünse cihazlar arasında doğrudan, değilse aktarma sunucusu üzerinden gider; her iki durumda da uçtan uca şifrelidir.
 
 Kodlar ve doğrulama kelimeleri her dilde İngilizcedir; böylece farklı dillere ayarlı iki cihaz aynı kelimeleri gösterir.
 
@@ -457,7 +457,7 @@ uk,uk,ltr,false,TotalDrop,Надсилайте файли безпосередн
 
 Працює через інтернет. Якщо пристрої не можуть з'єднатися напряму, зашифрована передача йде через ретранслятор, який не може її прочитати.
 
-Сервер зустрічі, ретранслятор і STUN-сервер Cloudflare бачать вашу IP-адресу, як і інший пристрій під час прямого з'єднання (якщо не ввімкнено режим конфіденційності). Ніхто з них не бачить назв файлів, їхнього вмісту чи ключів, а наші сервери не ведуть журналів. Файли йдуть напряму між пристроями, коли це можливо, а інакше через ретранслятор; в обох випадках вони наскрізно зашифровані.
+Сервер зустрічі, ретранслятор і STUN-сервер Cloudflare бачать вашу IP-адресу, як і інший пристрій під час прямого з'єднання (якщо не ввімкнено режим конфіденційності). Ніхто з них не бачить назв файлів, їхнього вмісту чи ключів. Наші сервери не ведуть власних журналів, але Cloudflare, який їх обслуговує, зберігає вибірку запитів з IP-адресами щонайменше 31 день. Файли йдуть напряму між пристроями, коли це можливо, а інакше через ретранслятор; в обох випадках вони наскрізно зашифровані.
 
 Коди та слова перевірки завжди англійською, щоб два пристрої з різними мовами показували однакові слова.
 
@@ -472,7 +472,7 @@ ur,ur,rtl,false,TotalDrop,فائلیں براہِ راست دوسرے آلے پ�
 
 انٹرنیٹ پر کام کرتا ہے۔ جب آلات ایک دوسرے تک براہ راست نہ پہنچ سکیں تو انکرپٹڈ منتقلی ریلے سے گزرتی ہے، جو اسے پڑھ نہیں سکتا۔
 
-رابطہ سرور، ریلے اور Cloudflare کا STUN سرور آپ کا IP پتہ دیکھتے ہیں، اور براہ راست منسلک ہونے پر دوسرا آلہ بھی دیکھتا ہے (جب تک رازداری موڈ آن نہ ہو)۔ ان میں سے کوئی بھی فائلوں کے نام، مواد یا کلیدیں نہیں دیکھتا، اور ہمارے سرور کوئی لاگ نہیں رکھتے۔ جب ممکن ہو فائلیں براہ راست آلات کے درمیان جاتی ہیں، ورنہ ریلے کے ذریعے؛ دونوں صورتوں میں وہ اینڈ ٹو اینڈ انکرپٹڈ ہوتی ہیں۔
+رابطہ سرور، ریلے اور Cloudflare کا STUN سرور آپ کا IP پتہ دیکھتے ہیں، اور براہ راست منسلک ہونے پر دوسرا آلہ بھی دیکھتا ہے (جب تک رازداری موڈ آن نہ ہو)۔ ان میں سے کوئی بھی فائلوں کے نام، مواد یا کلیدیں نہیں دیکھتا۔ ہمارے سرور اپنا کوئی لاگ نہیں رکھتے، لیکن انہیں چلانے والا Cloudflare IP پتوں کے ساتھ درخواستوں کا ایک نمونہ کم از کم 31 دن رکھتا ہے۔ جب ممکن ہو فائلیں براہ راست آلات کے درمیان جاتی ہیں، ورنہ ریلے کے ذریعے؛ دونوں صورتوں میں وہ اینڈ ٹو اینڈ انکرپٹڈ ہوتی ہیں۔
 
 کوڈ اور تصدیقی الفاظ ہر زبان میں انگریزی میں رہتے ہیں، تاکہ مختلف زبانوں والے دو آلات ایک جیسے الفاظ دکھائیں۔
 
@@ -487,7 +487,7 @@ Mã hóa đầu cuối. Không cần tài khoản, email hay số điện thoạ
 
 Hoạt động qua internet. Khi các thiết bị không thể kết nối trực tiếp với nhau, dữ liệu truyền đã mã hóa sẽ đi qua máy chủ chuyển tiếp, nơi không thể đọc được nội dung.
 
-Máy chủ điểm hẹn, máy chủ chuyển tiếp và máy chủ STUN của Cloudflare thấy địa chỉ IP của bạn, thiết bị kia cũng thấy khi kết nối trực tiếp (trừ khi bật chế độ riêng tư). Không ai trong số đó thấy tên tệp, nội dung hay khóa, và máy chủ của chúng tôi không lưu nhật ký. Tệp đi trực tiếp giữa các thiết bị khi có thể, nếu không thì qua máy chủ chuyển tiếp; dù cách nào cũng được mã hóa đầu cuối.
+Máy chủ điểm hẹn, máy chủ chuyển tiếp và máy chủ STUN của Cloudflare thấy địa chỉ IP của bạn, thiết bị kia cũng thấy khi kết nối trực tiếp (trừ khi bật chế độ riêng tư). Không ai trong số đó thấy tên tệp, nội dung hay khóa. Bản thân máy chủ của chúng tôi không lưu nhật ký, nhưng Cloudflare, nơi vận hành các máy chủ này, lưu giữ một mẫu các yêu cầu kèm địa chỉ IP trong ít nhất 31 ngày. Tệp đi trực tiếp giữa các thiết bị khi có thể, nếu không thì qua máy chủ chuyển tiếp; dù cách nào cũng được mã hóa đầu cuối.
 
 Mã và từ xác minh luôn bằng tiếng Anh, để hai thiết bị dùng ngôn ngữ khác nhau hiển thị các từ giống nhau.
 
@@ -502,7 +502,7 @@ zh-Hans,zh-cn,ltr,false,TotalDrop,将文件直接发送到另一台设备，端�
 
 可通过互联网使用。设备之间无法直接连接时，加密传输会经过中继服务器，中继服务器无法读取内容。
 
-中介服务器、中继服务器和 Cloudflare 的 STUN 服务器会看到你的 IP 地址；直接连接时，对方设备也会看到（除非开启了隐私模式）。它们都看不到文件名、文件内容或密钥，我们的服务器也不保留日志。文件尽可能在设备之间直接传输，否则经由中继服务器；无论哪种方式都是端到端加密的。
+中介服务器、中继服务器和 Cloudflare 的 STUN 服务器会看到你的 IP 地址；直接连接时，对方设备也会看到（除非开启了隐私模式）。它们都看不到文件名、文件内容或密钥。我们的服务器自身不保留日志，但运行这些服务器的 Cloudflare 会将带有 IP 地址的请求样本保留至少 31 天。文件尽可能在设备之间直接传输，否则经由中继服务器；无论哪种方式都是端到端加密的。
 
 代码和验证词在任何语言下都使用英文，这样两台语言不同的设备会显示相同的单词。
 
@@ -517,7 +517,7 @@ zh-Hant,zh-tw,ltr,false,TotalDrop,將檔案直接傳送到另一台裝置，端�
 
 可透過網際網路使用。裝置之間無法直接連線時，加密傳輸會經過中繼伺服器，中繼伺服器無法讀取內容。
 
-中介伺服器、中繼伺服器和 Cloudflare 的 STUN 伺服器會看到你的 IP 位址；直接連線時，對方裝置也會看到（除非開啟了隱私模式）。它們都看不到檔案名稱、檔案內容或金鑰，我們的伺服器也不保留記錄。檔案會盡可能在裝置之間直接傳輸，否則經由中繼伺服器；無論哪種方式都是端對端加密。
+中介伺服器、中繼伺服器和 Cloudflare 的 STUN 伺服器會看到你的 IP 位址；直接連線時，對方裝置也會看到（除非開啟了隱私模式）。它們都看不到檔案名稱、檔案內容或金鑰。我們的伺服器自身不保留記錄，但執行這些伺服器的 Cloudflare 會將帶有 IP 位址的要求樣本保留至少 31 天。檔案會盡可能在裝置之間直接傳輸，否則經由中繼伺服器；無論哪種方式都是端對端加密。
 
 代碼和驗證單字在任何語言下都使用英文，這樣兩部語言不同的裝置會顯示相同的單字。
 

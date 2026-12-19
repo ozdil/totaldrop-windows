@@ -938,8 +938,10 @@ public sealed class WindowsShellIntegrationTests
     public void WindowsSendToService_MultiLocaleSweepAndCleanupAcross35Languages()
     {
         using TempDir tmp = new("sendto-sweep");
+        string totalDropTarget = Path.Combine(tmp.Path, "totaldrop.exe");
+        File.WriteAllText(totalDropTarget, "mock exe");
 
-        // Populate multiple localized shortcut names from various languages
+        // Populate multiple localized shortcut names targeting totaldrop.exe.
         string[] sampleShortcuts =
         [
             "Send with TotalDrop.lnk",
@@ -953,44 +955,163 @@ public sealed class WindowsShellIntegrationTests
 
         foreach (string name in sampleShortcuts)
         {
-            File.WriteAllText(Path.Combine(tmp.Path, name), "dummy lnk");
+            Assert.True(WindowsSendToService.CreateShortcut(
+                Path.Combine(tmp.Path, name),
+                totalDropTarget,
+                WindowsSendToService.DefaultArguments,
+                "TotalDrop"));
         }
 
-        // An unrelated application shortcut must be preserved intact
+        // An unrelated application shortcut must be preserved intact.
         string foreignLnk = Path.Combine(tmp.Path, "Bluetooth Device.lnk");
         File.WriteAllText(foreignLnk, "keep this file");
 
-        int deleted = WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path);
+        // User-created shortcuts whose names contain "TotalDrop" but target a folder
+        // or another executable must NEVER be deleted during sweep or disable.
+        string backupsDir = Path.Combine(tmp.Path, "TotalDrop Backups");
+        Directory.CreateDirectory(backupsDir);
+        string userFolderLnk = Path.Combine(tmp.Path, "TotalDrop backups.lnk");
+        Assert.True(WindowsSendToService.CreateShortcut(userFolderLnk, backupsDir, string.Empty, "User backups"));
+
+        string foreignExeTarget = OperatingSystem.IsWindows()
+            ? @"C:\Windows\notepad.exe"
+            : "/usr/bin/env";
+        string userAppLnk = Path.Combine(tmp.Path, "TotalDrop Notes.lnk");
+        Assert.True(WindowsSendToService.CreateShortcut(userAppLnk, foreignExeTarget, string.Empty, "User notes"));
+
+        // Dummy/unparseable shortcut even with "TotalDrop" in its name must be preserved.
+        string unreadableLnk = Path.Combine(tmp.Path, "TotalDrop custom raw.lnk");
+        File.WriteAllText(unreadableLnk, "not a shortcut");
+
+        int deleted = WindowsSendToService.SweepAndCleanSendToFolder(
+            tmp.Path,
+            excludeFileName: null,
+            out int failedDeletes,
+            expectedTargetExecutable: totalDropTarget);
         Assert.Equal(sampleShortcuts.Length, deleted);
+        Assert.Equal(0, failedDeletes);
 
-        // Verify all TotalDrop shortcuts were deleted and only the foreign shortcut remains
+        // Verify all TotalDrop-targeting shortcuts were deleted while foreign/user shortcuts remain.
         Assert.True(File.Exists(foreignLnk));
-        Assert.Single(Directory.GetFiles(tmp.Path, "*.lnk"));
+        Assert.True(File.Exists(userFolderLnk));
+        Assert.True(File.Exists(userAppLnk));
+        Assert.True(File.Exists(unreadableLnk));
+        Assert.Equal(4, Directory.GetFiles(tmp.Path, "*.lnk").Length);
 
-        // Language transition: switching language creates new locale name and sweeps previous
-        bool transitioned = WindowsSendToService.Sync(
+        // Language transition: switching language creates new locale name and sweeps previous.
+        SendToSyncResult transitioned = WindowsSendToService.SyncWithResult(
             enabled: true,
             localizedVerbName: "TotalDrop ile gönder",
             sendToDirectory: tmp.Path,
-            targetExecutable: Path.Combine(tmp.Path, "totaldrop.exe"));
-        Assert.True(transitioned);
+            targetExecutable: totalDropTarget);
+        Assert.True(transitioned.Succeeded);
+        Assert.Equal(0, transitioned.DeletedCount);
+        Assert.Equal(0, transitioned.FailedDeletes);
 
         Assert.True(File.Exists(Path.Combine(tmp.Path, "TotalDrop ile gönder.lnk")));
         Assert.True(File.Exists(foreignLnk));
-        Assert.Equal(2, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+        Assert.True(File.Exists(userFolderLnk));
+        Assert.True(File.Exists(userAppLnk));
+        Assert.True(File.Exists(unreadableLnk));
+        Assert.Equal(5, Directory.GetFiles(tmp.Path, "*.lnk").Length);
 
-        // Switch to German: Turkish shortcut is swept, German shortcut is created
-        bool switchedToDe = WindowsSendToService.Sync(
+        // Switch to German: Turkish shortcut is swept, German shortcut is created, user shortcuts survive.
+        SendToSyncResult switchedToDe = WindowsSendToService.SyncWithResult(
             enabled: true,
             localizedVerbName: "Mit TotalDrop senden",
             sendToDirectory: tmp.Path,
-            targetExecutable: Path.Combine(tmp.Path, "totaldrop.exe"));
-        Assert.True(switchedToDe);
+            targetExecutable: totalDropTarget);
+        Assert.True(switchedToDe.Succeeded);
+        Assert.Equal(1, switchedToDe.DeletedCount);
+        Assert.Equal(0, switchedToDe.FailedDeletes);
 
         Assert.True(File.Exists(Path.Combine(tmp.Path, "Mit TotalDrop senden.lnk")));
         Assert.False(File.Exists(Path.Combine(tmp.Path, "TotalDrop ile gönder.lnk")));
         Assert.True(File.Exists(foreignLnk));
-        Assert.Equal(2, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+        Assert.True(File.Exists(userFolderLnk));
+        Assert.True(File.Exists(userAppLnk));
+        Assert.True(File.Exists(unreadableLnk));
+        Assert.Equal(5, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+
+        // Disable removes only the German TotalDrop shortcut, reporting DeletedCount == 1.
+        SendToSyncResult disabled = WindowsSendToService.SyncWithResult(
+            enabled: false,
+            localizedVerbName: "Mit TotalDrop senden",
+            sendToDirectory: tmp.Path,
+            targetExecutable: totalDropTarget);
+        Assert.True(disabled.Succeeded);
+        Assert.Equal(1, disabled.DeletedCount);
+        Assert.Equal(0, disabled.FailedDeletes);
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "Mit TotalDrop senden.lnk")));
+        Assert.True(File.Exists(foreignLnk));
+        Assert.True(File.Exists(userFolderLnk));
+        Assert.True(File.Exists(userAppLnk));
+        Assert.True(File.Exists(unreadableLnk));
+        Assert.Equal(4, Directory.GetFiles(tmp.Path, "*.lnk").Length);
+
+        // UNC, relative, trailing-slash, and empty targets with "TotalDrop" names must be preserved.
+        string[] unsafeTargets =
+        [
+            @"\\server\share\totaldrop.exe",
+            "//server/share/totaldrop.exe",
+            "totaldrop.exe",
+            @"..\totaldrop.exe",
+            backupsDir + Path.DirectorySeparatorChar,
+            string.Empty,
+        ];
+        for (int i = 0; i < unsafeTargets.Length; i++)
+        {
+            Assert.True(WindowsSendToService.CreateShortcut(
+                Path.Combine(tmp.Path, $"TotalDrop unsafe {i}.lnk"),
+                unsafeTargets[i],
+                string.Empty,
+                "Unsafe target"));
+        }
+
+        Assert.Equal(0, WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path, excludeFileName: null, out int unsafeFailed, totalDropTarget));
+        Assert.Equal(0, unsafeFailed);
+
+        // Explicit expectedTargetExecutable fallback matches custom executable leaf names cleanly.
+        string customExe = Path.Combine(tmp.Path, "custom-drop-client.bin");
+        File.WriteAllText(customExe, "mock custom exe");
+        string customLnk = Path.Combine(tmp.Path, "TotalDrop custom.lnk");
+        Assert.True(WindowsSendToService.CreateShortcut(customLnk, customExe, string.Empty, "Custom"));
+        Assert.Equal(0, WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path, excludeFileName: null, out _, expectedTargetExecutable: totalDropTarget));
+        Assert.True(File.Exists(customLnk));
+        Assert.Equal(1, WindowsSendToService.SweepAndCleanSendToFolder(tmp.Path, excludeFileName: null, out int customFailed, expectedTargetExecutable: customExe));
+        Assert.Equal(0, customFailed);
+        Assert.False(File.Exists(customLnk));
+
+        // On non-Windows hosts running as non-root, a read-only SendTo directory causes
+        // File.Delete to fail so FailedDeletes > 0 and disable returns Succeeded == false.
+        if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && Environment.UserName != "root")
+        {
+            using TempDir roDir = new("sendto-ro");
+            string roExe = Path.Combine(roDir.Path, "totaldrop.exe");
+            File.WriteAllText(roExe, "mock exe");
+            string roLnk = Path.Combine(roDir.Path, "Send with TotalDrop.lnk");
+            Assert.True(WindowsSendToService.CreateShortcut(roLnk, roExe, WindowsSendToService.DefaultArguments, "TotalDrop"));
+            File.SetUnixFileMode(
+                roDir.Path,
+                UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                SendToSyncResult roDisable = WindowsSendToService.SyncWithResult(
+                    enabled: false,
+                    localizedVerbName: "Send with TotalDrop",
+                    sendToDirectory: roDir.Path,
+                    targetExecutable: roExe);
+                Assert.False(roDisable.Succeeded);
+                Assert.Equal(0, roDisable.DeletedCount);
+                Assert.Equal(1, roDisable.FailedDeletes);
+            }
+            finally
+            {
+                File.SetUnixFileMode(
+                    roDir.Path,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
     }
 
     [Fact(DisplayName = "SendTo integration: GetAll35LocalizedShortcutNames returns non-empty names across all 35 locales")]

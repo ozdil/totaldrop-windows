@@ -10,6 +10,15 @@ using System.Text;
 namespace TotalDrop.WinUI.Interop;
 
 /// <summary>
+/// Result of synchronizing the classic File Explorer "Send to" shortcut,
+/// exposing stale shortcut deletion counts and any deletion failures.
+/// </summary>
+public readonly record struct SendToSyncResult(
+    bool Succeeded,
+    int DeletedCount,
+    int FailedDeletes);
+
+/// <summary>
 /// Native AOT-safe Windows 11 File Explorer classic "Send to" (<c>shell:sendto</c>)
 /// shortcut manager using unmanaged COM function pointers (<c>IShellLinkW</c> and
 /// <c>IPersistFile</c>) via <c>ole32.dll</c> (zero <c>[ComImport]</c>, zero reflection,
@@ -512,22 +521,108 @@ public static unsafe partial class WindowsSendToService
         new(GetCachedLocalizedShortcutNames(), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Sweeps the SendTo folder and deletes any shortcut pointing to TotalDrop
-    /// or matching any of the 35 localized TotalDrop shortcut names, optionally
-    /// preserving <paramref name="excludeFileName"/>.
+    /// Sweeps the SendTo folder and deletes any shortcut whose name matches a
+    /// known localized TotalDrop title or contains <c>TotalDrop</c> <em>and</em>
+    /// whose resolved target executable is <c>totaldrop.exe</c>,
+    /// <c>totaldrop-winui.exe</c> (or <c>totaldrop</c> in non-Windows tests), or
+    /// <paramref name="expectedTargetExecutable"/>, optionally preserving
+    /// <paramref name="excludeFileName"/>.
     /// </summary>
     public static int SweepAndCleanSendToFolder(
         string? sendToDirectory = null,
-        string? excludeFileName = null)
+        string? excludeFileName = null) =>
+        SweepAndCleanSendToFolder(sendToDirectory, excludeFileName, out _);
+
+    /// <summary>
+    /// Sweeps the SendTo folder with the same target-verification requirement as
+    /// <see cref="SweepAndCleanSendToFolder(string?, string?)"/> and reports the
+    /// number of failed deletions via <paramref name="failedDeletes"/>.
+    /// </summary>
+    public static int SweepAndCleanSendToFolder(
+        string? sendToDirectory,
+        string? excludeFileName,
+        out int failedDeletes,
+        string? expectedTargetExecutable = null)
     {
         string directory = sendToDirectory ?? DefaultSendToDirectory;
-        return SweepAndCleanSendToFolderCore(directory, excludeFileName, out _);
+        return SweepAndCleanSendToFolderCore(
+            directory,
+            excludeFileName,
+            out failedDeletes,
+            expectedTargetExecutable);
+    }
+
+    private static bool IsTotalDropShortcutTarget(string? target, string? expectedTargetExecutable)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return false;
+        }
+
+        string trimmed = target.Trim();
+        if (trimmed.EndsWith('\\') || trimmed.EndsWith('/'))
+        {
+            return false;
+        }
+
+        // Reject UNC/device paths and relative targets before touching the filesystem
+        // so Directory.Exists can never stall the UI or initiate SMB/NTLM probes.
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || !Path.IsPathFullyQualified(trimmed))
+        {
+            return false;
+        }
+
+        if (Directory.Exists(trimmed))
+        {
+            return false;
+        }
+
+        int lastSep = Math.Max(trimmed.LastIndexOf('\\'), trimmed.LastIndexOf('/'));
+        string leaf = lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
+        if (string.Equals(leaf, "totaldrop.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(leaf, "totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase)
+            || (!OperatingSystem.IsWindows()
+                && string.Equals(leaf, "totaldrop", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedTargetExecutable))
+        {
+            string expectedTrimmed = expectedTargetExecutable.Trim();
+            if (expectedTrimmed.StartsWith(@"\\", StringComparison.Ordinal)
+                || expectedTrimmed.StartsWith("//", StringComparison.Ordinal)
+                || !Path.IsPathFullyQualified(expectedTrimmed))
+            {
+                return false;
+            }
+
+            StringComparison pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(trimmed),
+                    Path.GetFullPath(expectedTrimmed),
+                    pathComparison);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static int SweepAndCleanSendToFolderCore(
         string directory,
         string? excludeFileName,
-        out int failedDeletes)
+        out int failedDeletes,
+        string? expectedTargetExecutable = null)
     {
         failedDeletes = 0;
         if (!Directory.Exists(directory))
@@ -554,45 +649,28 @@ public static unsafe partial class WindowsSendToService
                 }
 
                 string fileNameNoExt = Path.GetFileNameWithoutExtension(filePath);
-
-                bool isMatch = knownNames.Contains(fileName)
+                bool isNameCandidate = knownNames.Contains(fileName)
                     || knownNames.Contains(fileNameNoExt)
                     || fileName.Contains("TotalDrop", StringComparison.OrdinalIgnoreCase);
-
-                if (!isMatch && OperatingSystem.IsWindows())
+                if (!isNameCandidate)
                 {
-                    if (TryReadShortcutTarget(filePath, out string? target) && !string.IsNullOrWhiteSpace(target))
-                    {
-                        string targetLeaf = Path.GetFileName(target);
-                        if (string.Equals(targetLeaf, "totaldrop.exe", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(targetLeaf, "totaldrop-winui.exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            isMatch = true;
-                        }
-                    }
-                }
-                else if (!isMatch && !OperatingSystem.IsWindows())
-                {
-                    if (TryReadShortcutTarget(filePath, out string? target) && !string.IsNullOrWhiteSpace(target))
-                    {
-                        if (target.Contains("totaldrop", StringComparison.OrdinalIgnoreCase))
-                        {
-                            isMatch = true;
-                        }
-                    }
+                    continue;
                 }
 
-                if (isMatch)
+                if (!TryReadShortcutTarget(filePath, out string? target)
+                    || !IsTotalDropShortcutTarget(target, expectedTargetExecutable))
                 {
-                    try
-                    {
-                        File.Delete(filePath);
-                        deletedCount++;
-                    }
-                    catch (Exception)
-                    {
-                        failedDeletes++;
-                    }
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(filePath);
+                    deletedCount++;
+                }
+                catch (Exception)
+                {
+                    failedDeletes++;
                 }
             }
         }
@@ -615,12 +693,24 @@ public static unsafe partial class WindowsSendToService
         bool enabled,
         string? localizedVerbName,
         string? sendToDirectory = null,
+        string? targetExecutable = null) =>
+        SyncWithResult(enabled, localizedVerbName, sendToDirectory, targetExecutable).Succeeded;
+
+    /// <summary>
+    /// Same as <see cref="Sync"/>, returning structured deletion counts including
+    /// any stale shortcuts that could not be removed (<see cref="SendToSyncResult.FailedDeletes"/>).
+    /// </summary>
+    public static SendToSyncResult SyncWithResult(
+        bool enabled,
+        string? localizedVerbName,
+        string? sendToDirectory = null,
         string? targetExecutable = null)
     {
         _ = Interlocked.Increment(ref _syncGeneration);
         lock (SyncLock)
         {
-            return SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable);
+            _ = SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable, out SendToSyncResult result);
+            return result;
         }
     }
 
@@ -634,20 +724,37 @@ public static unsafe partial class WindowsSendToService
         bool enabled,
         string? localizedVerbName,
         string? sendToDirectory = null,
+        string? targetExecutable = null) =>
+        SyncWithResultAsync(enabled, localizedVerbName, sendToDirectory, targetExecutable)
+            .ContinueWith(
+                static t => t.Result.Succeeded,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
+    /// <summary>
+    /// Runs <see cref="SyncWithResult"/> off the UI thread with serialized
+    /// re-entrancy protection and generation coalescing.
+    /// </summary>
+    public static Task<SendToSyncResult> SyncWithResultAsync(
+        bool enabled,
+        string? localizedVerbName,
+        string? sendToDirectory = null,
         string? targetExecutable = null)
     {
         long generation = Interlocked.Increment(ref _syncGeneration);
 
-        bool Execute()
+        SendToSyncResult Execute()
         {
             lock (SyncLock)
             {
                 if (Volatile.Read(ref _syncGeneration) != generation)
                 {
-                    return true;
+                    return new SendToSyncResult(Succeeded: true, DeletedCount: 0, FailedDeletes: 0);
                 }
 
-                return SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable);
+                _ = SyncCore(enabled, localizedVerbName, sendToDirectory, targetExecutable, out SendToSyncResult result);
+                return result;
             }
         }
 
@@ -656,7 +763,7 @@ public static unsafe partial class WindowsSendToService
             return Task.Run(Execute);
         }
 
-        TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<SendToSyncResult> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Thread staThread = new(() =>
         {
             try
@@ -665,7 +772,7 @@ public static unsafe partial class WindowsSendToService
             }
             catch (Exception)
             {
-                tcs.TrySetResult(false);
+                tcs.TrySetResult(new SendToSyncResult(Succeeded: false, DeletedCount: 0, FailedDeletes: 0));
             }
         })
         {
@@ -681,14 +788,16 @@ public static unsafe partial class WindowsSendToService
         bool enabled,
         string? localizedVerbName,
         string? sendToDirectory,
-        string? targetExecutable)
+        string? targetExecutable,
+        out SendToSyncResult result)
     {
         string dir = sendToDirectory ?? DefaultSendToDirectory;
 
         if (!enabled)
         {
-            _ = SweepAndCleanSendToFolderCore(dir, excludeFileName: null, out int failedDeletes);
-            return failedDeletes == 0;
+            int deleted = SweepAndCleanSendToFolderCore(dir, excludeFileName: null, out int failedDeletes, targetExecutable);
+            result = new SendToSyncResult(failedDeletes == 0, deleted, failedDeletes);
+            return result.Succeeded;
         }
 
         string verb = SanitizeShortcutVerb(localizedVerbName);
@@ -699,10 +808,12 @@ public static unsafe partial class WindowsSendToService
 
         if (!CreateShortcut(shortcutPath, targetPath, DefaultArguments, verb))
         {
+            result = new SendToSyncResult(Succeeded: false, DeletedCount: 0, FailedDeletes: 0);
             return false;
         }
 
-        _ = SweepAndCleanSendToFolderCore(dir, excludeFileName: shortcutName, out _);
+        int staleDeleted = SweepAndCleanSendToFolderCore(dir, excludeFileName: shortcutName, out int staleFailedDeletes, targetPath);
+        result = new SendToSyncResult(Succeeded: true, staleDeleted, staleFailedDeletes);
         return true;
     }
 

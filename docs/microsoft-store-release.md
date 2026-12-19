@@ -97,6 +97,8 @@ Before reserving `"TotalDrop"` in Partner Center (or before tagging `main`), run
 
 This exercises the full dual-architecture `x64` + `ARM64` Native AOT + `MakePri.exe` + strict `makeappx.exe pack` + `makeappx.exe bundle` + `.appxsym` + `.msixupload` + `verify-msix-artifact.py --bundle --msixupload --store-mode --allow-test-identity` pipeline without consuming the 3-month Partner Center reservation clock.
 
+> **Partner Center upload provenance rule:** Only `.msixupload` artifacts produced by signed **`windows-v*` tag runs** on `origin/main` may be uploaded to Microsoft Partner Center. `workflow_dispatch` is reserved for dry-run validation and enforces `git merge-base --is-ancestor "$COMMIT_SHA" origin/main` whenever `allow_test_identity` is `false` or a non-placeholder Partner Center identity is effective.
+
 ### 3.2 Production Tagged Release (`windows-v*`)
 1. Complete the Partner Center Policy 10.14 decision, security hardening, and name reservation steps in [docs/partner-center-checklist.md](partner-center-checklist.md).
 2. Open a reviewed PR to `main` (approved by `@sadikkuzu` with 100% green `CI`, including both `windows-x64-msix` and `windows-arm64-msix`) updating:
@@ -196,7 +198,7 @@ Every PR below follows standard TotalDrop governance (100% English issue, branch
 1. **`docs/threat-model.md` (`T12` and trust boundaries):**
    - Add Microsoft Store to `T12` alongside Google Play, GitHub Releases, and `totaldrop.app`.
    - Document the Store re-signing provenance caveat (GitHub Actions Sigstore OIDC attestations verify the pre-submission `.msixupload`/`.msixbundle` but cannot be verified directly against the Store-re-signed installed binary; Partner Center account custody is the single point of trust).
-   - Add an explicit Windows `rescap:runFullTrust` entry stating that the MSIX runs at Medium Integrity Level without an AppContainer filesystem/process sandbox (contrasted with Linux Flatpak isolation in `T15`).
+   - Add an explicit Windows `rescap:runFullTrust` entry stating that the MSIX runs at Medium Integrity Level without an AppContainer filesystem/process sandbox (contrasted with Linux Flatpak isolation in `T15`), noting that `ReparsePointInspector`/`WindowsShellReveal` pin validated component handles across `SHOpenFolderAndSelectItems` and that any residual post-IPC `explorer.exe` window is bounded strictly to same-user folder selection (never file execution).
 2. **`docs/design.md`:**
    - Add the Windows 11 platform row (WinUI 3 Fluent 2, `MicaBackdrop` -> `DesktopAcrylicBackdrop` -> solid surface fallback, `ExtendsContentIntoTitleBar`, `UISettings`/`AccessibilitySettings`/`ThemeSettings`).
    - Add Windows `ui-winui3-fluent2/Views/SendPage.xaml(.cs)`, `ui-winui3-fluent2/Views/ReceivePage.xaml(.cs)`, and `ui-winui3-fluent2/MainWindow.xaml.cs` (`UISettings.AnimationsEnabled` reduced-motion gate) to the Motion section.

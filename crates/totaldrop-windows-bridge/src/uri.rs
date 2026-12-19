@@ -361,14 +361,10 @@ fn normalize_activation_prefix(raw: &str) -> String {
     let stripped = totaldrop_proto::strip_invisible_format(raw);
     let trimmed = stripped.trim();
 
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "https://totaldrop.app")
-        && let Some(after_r) = rest.strip_prefix("/r#")
-    {
+    if let Some(after_r) = strip_ascii_prefix_ignore_case(trimmed, "https://totaldrop.app/r#") {
         return format!("https://totaldrop.app/r#{after_r}");
     }
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "http://totaldrop.app")
-        && let Some(after_r) = rest.strip_prefix("/r#")
-    {
+    if let Some(after_r) = strip_ascii_prefix_ignore_case(trimmed, "http://totaldrop.app/r#") {
         return format!("http://totaldrop.app/r#{after_r}");
     }
     if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "totaldrop://r/") {
@@ -453,12 +449,19 @@ mod tests {
             Err(UriValidationError::InvalidActivationLink)
         );
 
-        // Clipboard extraction also handles uppercase scheme/host links.
+        // Clipboard extraction also handles uppercase scheme/host and `/R#` links.
         let clip = ValidatedCode::from_clipboard_text(
             "Download via HTTP://TOTALDROP.APP/r#7-harbor-rocket now.",
         );
         assert_eq!(
             clip.as_ref().map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+        let clip_upper_r = ValidatedCode::from_clipboard_text(
+            "Download via HTTPS://TOTALDROP.APP/R#7-harbor-rocket now.",
+        );
+        assert_eq!(
+            clip_upper_r.as_ref().map(|c| c.display_english.as_str()),
             Ok("7-harbor-rocket")
         );
     }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using TotalDrop.WinUI.Services;
 
 namespace TotalDrop.WinUI.Interop;
@@ -118,16 +119,44 @@ internal static unsafe partial class WindowsShellReveal
             return ShellRevealOutcome.FallbackFolderSafe;
         }
 
-        return TrySelectInShell(plan) ? ShellRevealOutcome.Revealed : ShellRevealOutcome.FallbackFolderSafe;
+        if (TrySelectInShell(plan, out bool folderRejected))
+        {
+            return ShellRevealOutcome.Revealed;
+        }
+
+        if (folderRejected)
+        {
+            validatedFolder = null;
+            return ShellRevealOutcome.Rejected;
+        }
+
+        return ShellRevealOutcome.FallbackFolderSafe;
     }
 
-    private static bool TrySelectInShell(ShellRevealPlan plan)
+    private static bool TrySelectInShell(ShellRevealPlan plan, out bool folderRejected)
     {
+        folderRejected = false;
         nint folderPidl = 0;
+        List<SafeFileHandle> pinnedHandles = [];
+        HashSet<string> pinnedPaths = new(StringComparer.OrdinalIgnoreCase);
         List<nint> childAbsPidls = new(plan.ChildPaths.Count);
         List<nint> childRelPidls = new(plan.ChildPaths.Count);
         try
         {
+            // Re-validate and pin every folder component (requesting read/list
+            // access with FILE_FLAG_OPEN_NO_RECALL and omitting FILE_SHARE_DELETE
+            // where sharing permits) across SHParseDisplayName and
+            // SHOpenFolderAndSelectItems to close the same-user junction-swap window.
+            if (!ReparsePointInspector.TryPinValidatedChainHandles(
+                    plan.FolderPath,
+                    requireDirectory: true,
+                    pinnedHandles,
+                    pinnedPaths))
+            {
+                folderRejected = true;
+                return false;
+            }
+
             if (!TryParseFileSystemPidl(plan.FolderPath, out folderPidl))
             {
                 return false;
@@ -137,6 +166,11 @@ internal static unsafe partial class WindowsShellReveal
             {
                 // SHParseDisplayName rejects `\\?\` and paths beyond MAX_PATH.
                 if (child.Length >= ShellRevealPlanner.ShellMaxPath
+                    || !ReparsePointInspector.TryPinValidatedChainHandles(
+                        child,
+                        requireDirectory: false,
+                        pinnedHandles,
+                        pinnedPaths)
                     || !TryParseFileSystemPidl(child, out nint childAbsPidl))
                 {
                     continue;
@@ -184,6 +218,11 @@ internal static unsafe partial class WindowsShellReveal
             if (folderPidl != 0)
             {
                 ILFree(folderPidl);
+            }
+
+            foreach (SafeFileHandle handle in pinnedHandles)
+            {
+                handle.Dispose();
             }
         }
     }

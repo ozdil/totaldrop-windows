@@ -214,12 +214,24 @@ jobs:
           if not cv.validate_x500_publisher(effective_pub, "effective publisher", eff_pub_errors):
               raise SystemExit(f"error: {eff_pub_errors[0]}")
 
-          if not allow_test and cv.is_placeholder_test_identity(effective_name, effective_pub):
+          is_placeholder_name = effective_name.strip().lower() == "totaldrop.totaldrop"
+          parsed_pub = cv.parse_x500_publisher(effective_pub, "effective publisher")
+          is_placeholder_pub = any(
+              k == "CN" and v.strip().lower() in cv.PLACEHOLDER_CN_VALUES
+              for k, v in parsed_pub
+          )
+          both_placeholders = is_placeholder_name and is_placeholder_pub
+          any_placeholder = is_placeholder_name or is_placeholder_pub
+          if not allow_test and any_placeholder:
               raise SystemExit(
                   f"error: non-test release refuses placeholder test identity "
                   f"(Name={effective_name!r}, Publisher={effective_pub!r}); "
                   "supply Partner Center identity_name/publisher or commit real identity to Package.{x64,arm64}.appxmanifest"
               )
+
+          require_main_ancestor = (not allow_test) or (not both_placeholders)
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "td_require_main_ancestor"), "w", encoding="utf-8") as mf:
+              mf.write("true\n" if require_main_ancestor else "false\n")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"app_version={app_ver}\n")
@@ -229,6 +241,12 @@ jobs:
               fh.write(f"publisher_display_name={pub_disp}\n")
               fh.write(f"allow_test_identity={'true' if allow_test else 'false'}\n")
           PY
+            if [ "$(cat "$RUNNER_TEMP/td_require_main_ancestor")" != "false" ]; then
+              git merge-base --is-ancestor "$COMMIT_SHA" origin/main || {
+                echo "::error::Non-test workflow_dispatch build ($COMMIT_SHA) with Partner Center identity must be an ancestor of origin/main."
+                exit 1
+              }
+            fi
             python3 tools/check-versions.py --store-version "$INPUT_STORE_MSIX_VERSION"
           fi
       - name: Run static Store, l10n, subplatform & bundle verifier gates
