@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Codul nu este folosit: a fost tastat greșit, a expirat sau a fost deja folosit. Cereți expeditorului unul nou.",
   "errorCodeExpired": "Codul a expirat înainte să îl folosească cineva. Trimiteți din nou pentru a primi un cod nou.",
   "errorBadServer": "Adresa serverului nu este validă. Trebuie să înceapă cu wss://.",
+  "errorRateLimited": "Prea multe încercări într-un timp scurt; așteptați puțin și încercați din nou.",
   "errorConnect": "Nu s-a putut realiza conexiunea cu celălalt dispozitiv. Verificați că ambele dispozitive sunt online și încercați din nou.",
   "errorInvalidOffer": "Oferta a încălcat o regulă de siguranță, așa că a fost refuzată.",
   "errorStorage": "Un fișier nu a putut fi citit sau salvat.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Despre",
   "settingsAboutBody": "TotalDrop este gratuit și open source, finanțat din donații. Licență GPL-3.0-or-later.",
   "settingsPrivacy": "Confidențialitate",
-  "settingsPrivacyBody": "Serverul de întâlnire, serverul releu și serverul STUN al Cloudflare vă văd adresa IP, la fel și celălalt dispozitiv când vă conectați direct (dacă modul de confidențialitate nu este activat). Niciunul nu vede numele fișierelor, conținutul sau cheile, iar serverele noastre nu păstrează jurnale. Fișierele merg direct între dispozitive când se poate, altfel prin serverul releu; în ambele cazuri sunt criptate end-to-end.",
+  "settingsPrivacyBody": "Serverul de întâlnire, serverul releu și serverul STUN al Cloudflare vă văd adresa IP, la fel și celălalt dispozitiv când vă conectați direct (dacă modul de confidențialitate nu este activat). Niciunul nu vede numele fișierelor, conținutul sau cheile. Serverele noastre nu păstrează jurnale proprii, dar Cloudflare, care le operează, păstrează un eșantion al cererilor, cu adresele IP, timp de cel puțin 31 de zile. Fișierele merg direct între dispozitive când se poate, altfel prin serverul releu; în ambele cazuri sunt criptate end-to-end.",
   "privacyMode": "Ascunde adresa mea de celălalt dispozitiv",
   "privacyModeHint": "Modul de confidențialitate: totul trece prin serverul releu, așa că celălalt dispozitiv nu vă află niciodată adresa IP. Este mai lent, iar celălalt dispozitiv trebuie să folosească același server releu (cel implicit o face).",
   "privacyModeConfirmTitle": "Activați modul de confidențialitate?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Deschideți Pornire automată",
   "setupBackgroundSkip": "Nu acum",
   "settingsBackground": "Transferuri în fundal",
-  "settingsBackgroundOpen": "Setările bateriei"
+  "settingsBackgroundOpen": "Setările bateriei",
+  "receiveScanQr": "Scanează codul QR",
+  "receiveScanQrHint": "Îndreptați camera spre codul QR de pe ecranul expeditorului.",
+  "receiveCameraDenied": "Accesul la cameră nu a fost permis. Puteți în continuare să tastați sau să lipiți codul.",
+  "receiveCameraUnavailable": "Nu este disponibilă nicio cameră pe acest dispozitiv. Tastați sau lipiți codul în schimb.",
+  "receiveWith": "Primește cu TotalDrop"
 }

@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Tento kód se nepoužívá: byl chybně zadán, vypršel nebo už byl použit. Požádejte odesílatele o nový.",
   "errorCodeExpired": "Kód vypršel dřív, než ho někdo použil. Pro nový kód odešlete soubory znovu.",
   "errorBadServer": "Adresa serveru není platná. Musí začínat wss://.",
+  "errorRateLimited": "Příliš mnoho pokusů za sebou; chvíli počkejte a zkuste to znovu.",
   "errorConnect": "Nelze se připojit k druhému zařízení. Zkontrolujte, že jsou obě zařízení online, a zkuste to znovu.",
   "errorInvalidOffer": "Nabídka porušila bezpečnostní pravidlo, a proto byla odmítnuta.",
   "errorStorage": "Soubor nelze přečíst nebo uložit.",
@@ -96,7 +97,7 @@
   "settingsAbout": "O aplikaci",
   "settingsAboutBody": "TotalDrop je zdarma a má otevřený zdrojový kód, financují ho dary. Licence GPL-3.0-or-later.",
   "settingsPrivacy": "Soukromí",
-  "settingsPrivacyBody": "Server pro navázání spojení, zprostředkující server a STUN server Cloudflare vidí vaši IP adresu, stejně jako druhé zařízení při přímém spojení (pokud není zapnutý režim soukromí). Žádný z nich nevidí názvy souborů, jejich obsah ani klíče a naše servery nevedou záznamy. Soubory jdou přímo mezi zařízeními, když to jde, jinak přes zprostředkující server; v obou případech jsou koncově šifrované.",
+  "settingsPrivacyBody": "Server pro navázání spojení, zprostředkující server a STUN server Cloudflare vidí vaši IP adresu, stejně jako druhé zařízení při přímém spojení (pokud není zapnutý režim soukromí). Žádný z nich nevidí názvy souborů, jejich obsah ani klíče. Naše servery samy nevedou záznamy, ale Cloudflare, který je provozuje, uchovává vzorek požadavků s IP adresami nejméně 31 dní. Soubory jdou přímo mezi zařízeními, když to jde, jinak přes zprostředkující server; v obou případech jsou koncově šifrované.",
   "privacyMode": "Skrýt mou adresu před druhým zařízením",
   "privacyModeHint": "Režim soukromí: vše jde přes zprostředkující server, takže druhé zařízení se vaši IP adresu nikdy nedozví. Je to pomalejší a druhé zařízení musí používat stejný zprostředkující server (výchozí to splňuje).",
   "privacyModeConfirmTitle": "Zapnout režim soukromí?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Otevřít Automatické spuštění",
   "setupBackgroundSkip": "Teď ne",
   "settingsBackground": "Přenosy na pozadí",
-  "settingsBackgroundOpen": "Nastavení baterie"
+  "settingsBackgroundOpen": "Nastavení baterie",
+  "receiveScanQr": "Naskenovat QR kód",
+  "receiveScanQrHint": "Namiřte fotoaparát na QR kód na obrazovce odesílatele.",
+  "receiveCameraDenied": "Přístup k fotoaparátu nebyl povolen. Kód můžete dál napsat nebo vložit.",
+  "receiveCameraUnavailable": "Na tomto zařízení není dostupný fotoaparát. Kód napište nebo vložte.",
+  "receiveWith": "Přijmout přes TotalDrop"
 }

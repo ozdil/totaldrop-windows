@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Mã này không được sử dụng: có thể đã nhập sai, đã hết hạn hoặc đã được dùng. Hãy xin người gửi một mã mới.",
   "cliErrCodeExpired": "Mã đã hết hạn trước khi có người dùng. Hãy gửi lại để nhận mã mới.",
   "cliErrBadServer": "Địa chỉ máy chủ không hợp lệ. Địa chỉ phải bắt đầu bằng wss://.",
+  "cliErrRateLimited": "Thử quá nhiều lần liên tiếp; hãy đợi một lát rồi thử lại.",
   "cliErrServer": "Không thể kết nối tới máy chủ TotalDrop. Hãy kiểm tra kết nối internet.",
   "cliErrConnect": "Không thể kết nối với thiết bị kia. Hãy kiểm tra cả hai thiết bị đều đang trực tuyến rồi thử lại.",
   "cliErrInvalidOffer": "Đề nghị gửi đã vi phạm một quy tắc an toàn nên bị từ chối.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "Văn bản dài hơn {size}. Hãy gửi nó dưới dạng tệp.",
   "cliDashAlone": "- đọc một văn bản từ đầu vào chuẩn và không thể dùng chung với tệp. Với tệp tên là -, hãy viết ./-.",
   "cliTypeText": "Hãy nhập văn bản, rồi nhấn Ctrl-D trên một dòng mới.",
-  "cliTypeTextWindows": "Hãy nhập văn bản, rồi nhấn Ctrl-Z và Enter trên một dòng mới."
+  "cliTypeTextWindows": "Hãy nhập văn bản, rồi nhấn Ctrl-Z và Enter trên một dòng mới.",
+  "cliHelpRelayDirectory": "Đường dẫn tới danh mục CBOR đã ký của các máy chủ chuyển tiếp cộng đồng (tắt theo mặc định).",
+  "cliHelpRelayDirectoryKey": "Khóa công khai Ed25519 32 byte tin cậy ở dạng thập lục phân (64 ký tự; có thể lặp lại để xoay vòng khóa).",
+  "cliHelpCommunityRelay": "Chọn rõ ràng một mã máy chủ chuyển tiếp từ danh mục cộng đồng đã xác minh.",
+  "cliHelpRelayDirectoryMinSequence": "Số thứ tự danh mục tối thiểu được chấp nhận để chống quay lui phiên bản (mặc định: 0)."
 }

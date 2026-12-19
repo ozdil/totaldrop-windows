@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>ट्रांसफ़र पूरा होने से पहले दूसरी तरफ़ वाला चला गया।</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>बहुत जल्दी-जल्दी प्रयास किए जा रहे हैं; थोड़ा रुकें और फिर कोशिश करें।</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>TotalDrop सर्वर तक नहीं पहुँच सके। अपना इंटरनेट कनेक्शन जाँचें।</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>और {count} अन्य</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>कैमरे की अनुमति नहीं दी गई। आप अब भी कोड लिख या पेस्ट कर सकते हैं।</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>इस डिवाइस पर कोई कैमरा उपलब्ध नहीं है। इसके बजाय कोड लिखें या पेस्ट करें।</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>भेजने वाले से उनका कोड माँगें।</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>{folder} में सहेजा गया</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>QR कोड स्कैन करें</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>भेजने वाले की स्क्रीन पर दिख रहे QR कोड की ओर कैमरा करें।</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>आपने टेक्स्ट अस्वीकार कर दिया।</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>फ़ाइलें प्राप्त करें</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>TotalDrop से प्राप्त करें</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>इंटरनेट पर काम करता है। जब डिवाइस सीधे एक-दूसरे तक नहीं पहुँच पाते, तो एन्क्रिप्टेड ट्रांसफ़र रिले सर्वर से होकर जाता है, जो उसे पढ़ नहीं सकता।</value>
@@ -489,7 +513,7 @@
     <value>निजता</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>संपर्क सर्वर, रिले सर्वर और Cloudflare का STUN सर्वर आपका IP पता देखते हैं, और सीधे कनेक्ट होने पर दूसरा डिवाइस भी देखता है (जब तक निजता मोड चालू न हो)। इनमें से कोई भी फ़ाइलों के नाम, सामग्री या कुंजियाँ नहीं देखता, और हमारे सर्वर कोई लॉग नहीं रखते। जब संभव हो, फ़ाइलें सीधे डिवाइस के बीच जाती हैं, नहीं तो रिले सर्वर से होकर; दोनों ही तरह वे एंड-टू-एंड एन्क्रिप्टेड रहती हैं।</value>
+    <value>संपर्क सर्वर, रिले सर्वर और Cloudflare का STUN सर्वर आपका IP पता देखते हैं, और सीधे कनेक्ट होने पर दूसरा डिवाइस भी देखता है (जब तक निजता मोड चालू न हो)। इनमें से कोई भी फ़ाइलों के नाम, सामग्री या कुंजियाँ नहीं देखता। हमारे सर्वर अपना कोई लॉग नहीं रखते, लेकिन उन्हें चलाने वाला Cloudflare IP पतों के साथ अनुरोधों का एक नमूना कम से कम 31 दिन रखता है। जब संभव हो, फ़ाइलें सीधे डिवाइस के बीच जाती हैं, नहीं तो रिले सर्वर से होकर; दोनों ही तरह वे एंड-टू-एंड एन्क्रिप्टेड रहती हैं।</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>सहेजें</value>

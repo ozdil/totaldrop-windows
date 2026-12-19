@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>Другая сторона отключилась до завершения передачи.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Слишком частые попытки; подождите немного и попробуйте снова.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Не удалось связаться с сервером TotalDrop. Проверьте подключение к интернету.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>и ещё {count}</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>Доступ к камере не разрешён. Вы по-прежнему можете ввести или вставить код.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>На этом устройстве нет доступной камеры. Введите или вставьте код вручную.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Попросите код у отправителя.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Сохранено в {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Сканировать QR-код</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Наведите камеру на QR-код на экране отправителя.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Вы отклонили текст.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Получение файлов</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Принять через TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Работает через интернет. Если устройства не могут связаться напрямую, зашифрованная передача идёт через ретранслятор, который не может её прочитать.</value>
@@ -489,7 +513,7 @@
     <value>Конфиденциальность</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Сервер встречи, ретранслятор и STUN-сервер Cloudflare видят ваш IP-адрес, как и другое устройство при прямом подключении (если не включён режим конфиденциальности). Никто из них не видит имена файлов, их содержимое или ключи, а наши серверы не ведут журналов. Файлы идут напрямую между устройствами, когда это возможно, а иначе через ретранслятор; в обоих случаях они защищены сквозным шифрованием.</value>
+    <value>Сервер встречи, ретранслятор и STUN-сервер Cloudflare видят ваш IP-адрес, как и другое устройство при прямом подключении (если не включён режим конфиденциальности). Никто из них не видит имена файлов, их содержимое или ключи. Наши серверы не ведут собственных журналов, но Cloudflare, который их обслуживает, хранит выборку запросов с IP-адресами не менее 31 дня. Файлы идут напрямую между устройствами, когда это возможно, а иначе через ретранслятор; в обоих случаях они защищены сквозным шифрованием.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Сохранить</value>

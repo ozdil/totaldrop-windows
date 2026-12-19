@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>Pihak satu lagi keluar sebelum pemindahan selesai.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Terlalu kerap mencuba; tunggu sebentar dan cuba lagi.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Tidak dapat mencapai pelayan TotalDrop. Semak sambungan internet anda.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>dan {count} lagi</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>Akses kamera tidak dibenarkan. Anda masih boleh menaip atau menampal kod.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Tiada kamera tersedia pada peranti ini. Taip atau tampal kod sebaliknya.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Minta kod daripada penghantar.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Disimpan ke {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Imbas kod QR</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Halakan kamera ke kod QR pada skrin penghantar.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Anda telah menolak teks tersebut.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Terima fail</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Terima dengan TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Berfungsi melalui internet. Apabila peranti tidak dapat berhubung secara terus, pemindahan yang disulitkan melalui pelayan geganti, yang tidak dapat membacanya.</value>
@@ -489,7 +513,7 @@
     <value>Privasi</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Pelayan pertemuan, pelayan geganti dan pelayan STUN Cloudflare melihat alamat IP anda, begitu juga peranti lain apabila anda bersambung secara terus (kecuali mod privasi dihidupkan). Tiada satu pun daripadanya melihat nama fail, kandungan atau kunci, dan pelayan kami tidak menyimpan log. Fail bergerak terus antara peranti apabila boleh, jika tidak melalui pelayan geganti; kedua-duanya tetap disulitkan hujung ke hujung.</value>
+    <value>Pelayan pertemuan, pelayan geganti dan pelayan STUN Cloudflare melihat alamat IP anda, begitu juga peranti lain apabila anda bersambung secara terus (kecuali mod privasi dihidupkan). Tiada satu pun daripadanya melihat nama fail, kandungan atau kunci. Pelayan kami tidak menyimpan log sendiri, tetapi Cloudflare, yang mengendalikannya, menyimpan sampel permintaan bersama alamat IP selama sekurang-kurangnya 31 hari. Fail bergerak terus antara peranti apabila boleh, jika tidak melalui pelayan geganti; kedua-duanya tetap disulitkan hujung ke hujung.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Simpan</value>

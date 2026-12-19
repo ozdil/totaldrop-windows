@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>La otra parte se fue antes de que terminara la transferencia.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Demasiados intentos seguidos; espera un momento y vuelve a intentarlo.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>No se pudo acceder al servidor de TotalDrop. Comprueba tu conexión a internet.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent} %</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>y {count} más</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>No se permitió el acceso a la cámara. Aún puedes escribir o pegar el código.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>No hay cámara disponible en este dispositivo. Escribe o pega el código.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Pide el código a quien te envía los archivos.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Guardado en {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Escanear código QR</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Apunta la cámara al código QR en la pantalla del emisor.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Has rechazado el texto.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Recibir archivos</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Recibir con TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Funciona a través de internet. Cuando los dispositivos no pueden conectarse directamente, la transferencia cifrada pasa por el servidor de retransmisión, que no puede leerla.</value>
@@ -489,7 +513,7 @@
     <value>Privacidad</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>El servidor de encuentro, el servidor de retransmisión y el servidor STUN de Cloudflare ven tu dirección IP, y también el otro dispositivo cuando la conexión es directa (salvo que el modo privacidad esté activado). Ninguno ve los nombres de los archivos, su contenido ni las claves, y nuestros servidores no guardan registros. Los archivos van directamente entre los dispositivos cuando es posible y, si no, a través del servidor de retransmisión; en ambos casos están cifrados de extremo a extremo.</value>
+    <value>El servidor de encuentro, el servidor de retransmisión y el servidor STUN de Cloudflare ven tu dirección IP, y también el otro dispositivo cuando la conexión es directa (salvo que el modo privacidad esté activado). Ninguno ve los nombres de los archivos, su contenido ni las claves. Nuestros servidores no guardan registros propios, pero Cloudflare, que los opera, conserva una muestra de las solicitudes con direcciones IP durante al menos 31 días. Los archivos van directamente entre los dispositivos cuando es posible y, si no, a través del servidor de retransmisión; en ambos casos están cifrados de extremo a extremo.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Guardar</value>

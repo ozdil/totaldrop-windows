@@ -40,7 +40,8 @@ use totaldrop_proto::wire::{
     ClientMessage, Control, DataHeader, Entry, EntryKind, Hints, Manifest, ServerMessage,
 };
 use totaldrop_windows_bridge::activation::{
-    ExplorerLaunchTransport, MAX_COMMAND_LINE_UTF16, MAX_SELECTION_ITEMS, plan_explorer_invocation,
+    ActivationError, ExplorerLaunchTransport, MAX_COMMAND_LINE_UTF16, MAX_SELECTION_ITEMS,
+    plan_explorer_invocation,
 };
 use totaldrop_windows_bridge::{
     ActivationEnvelope, MAX_IPC_FRAME_BYTES, SUPPORTED_LANGUAGES, split_win32_command_line,
@@ -1465,7 +1466,10 @@ fn t3_08_explorer_planning_and_router_ingest_across_thresholds() -> TestResult {
     let files_10001: Vec<String> = (0..MAX_SELECTION_ITEMS.saturating_add(1))
         .map(|i| format!(r"C:\t\f{i:05}.txt"))
         .collect();
-    assert!(ActivationEnvelope::explorer_send(&files_10001, None).is_err());
+    assert_eq!(
+        ActivationEnvelope::explorer_send(&files_10001, None),
+        Err(ActivationError::TooManyItems { count: 10_001 })
+    );
     let raw_10001 = json!({
         "version": 1,
         "payload": {
@@ -2044,7 +2048,7 @@ async fn run_paced_cooperative_relay_sender(
     let signature = keys.sign(&manifest.signed_bytes());
     let offer = Control::Offer {
         manifest,
-        content_key: *ck.as_bytes(),
+        content_key: (*ck.as_bytes()).into(),
         signature,
         progress: true,
         text: false,
@@ -2213,7 +2217,7 @@ async fn run_silent_stalled_relay_sender(
     let signature = keys.sign(&manifest.signed_bytes());
     let offer = Control::Offer {
         manifest,
-        content_key: *ck.as_bytes(),
+        content_key: (*ck.as_bytes()).into(),
         signature,
         progress: true,
         text: false,
@@ -2654,7 +2658,10 @@ fn t3_07_busy_router_rejects_explorer_send_while_loopback_transfer_completes() -
 fn tier5_router_400k_duplicate_ipc_frame_and_concurrent_shutdown_race() -> TestResult {
     // 1. C1-F3: 10,001 duplicate paths & 400k-path <4 MiB IPC frame bounded rejection.
     let dups_10001 = vec![r"C:\t\dup.txt".to_owned(); MAX_SELECTION_ITEMS.saturating_add(1)];
-    assert!(ActivationEnvelope::explorer_send(&dups_10001, None).is_err());
+    assert_eq!(
+        ActivationEnvelope::explorer_send(&dups_10001, None),
+        Err(ActivationError::TooManyItems { count: 10_001 })
+    );
 
     let router = RouterGuard::create(501, "en-US", "en-US", "0.1.0-beta.1", true)?;
     let count = 400_000usize;

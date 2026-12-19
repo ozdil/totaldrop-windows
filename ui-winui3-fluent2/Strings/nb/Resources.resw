@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>Den andre siden forlot før overføringen var ferdig.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>For mange forsøk på kort tid; vent litt og prøv igjen.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Kunne ikke nå TotalDrop-serveren. Sjekk internettilkoblingen.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent} %</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>og {count} til</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>Kameratilgang ble ikke tillatt. Du kan fortsatt skrive eller lime inn koden.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Ingen kamera er tilgjengelig på denne enheten. Skriv eller lim inn koden i stedet.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Be avsenderen om koden.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Lagres i {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Skann QR-kode</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Rett kameraet mot QR-koden på avsenderens skjerm.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Du avslo teksten.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Motta filer</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Motta med TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Fungerer over internett. Når enhetene ikke når hverandre direkte, går den krypterte overføringen gjennom reléserveren, som ikke kan lese den.</value>
@@ -489,7 +513,7 @@
     <value>Personvern</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Møteserveren, reléserveren og Cloudflares STUN-server ser IP-adressen din, og det gjør også den andre enheten når dere kobler direkte (med mindre personvernmodus er på). Ingen av dem ser filnavn, innhold eller nøkler, og serverne våre lagrer ingen logger. Filene går direkte mellom enhetene når det er mulig, ellers gjennom reléserveren; de er ende-til-ende-kryptert uansett.</value>
+    <value>Møteserveren, reléserveren og Cloudflares STUN-server ser IP-adressen din, og det gjør også den andre enheten når dere kobler direkte (med mindre personvernmodus er på). Ingen av dem ser filnavn, innhold eller nøkler. Serverne våre lagrer ingen egne logger, men Cloudflare, som driver dem, lagrer et utvalg av forespørslene med IP-adresser i minst 31 dager. Filene går direkte mellom enhetene når det er mulig, ellers gjennom reléserveren; de er ende-til-ende-kryptert uansett.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Lagre</value>

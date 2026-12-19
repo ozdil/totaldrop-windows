@@ -51,6 +51,20 @@ const SSDP_PORT: u16 = 1900;
 /// How the mapping is labelled in the router's list.
 const UPNP_DESCRIPTION: &str = "TotalDrop";
 
+/// Maximum number of existing UPnP mappings inspected when clearing stale
+/// [`UPNP_DESCRIPTION`] rules left by a crash (#462).
+const UPNP_SCAN_LIMIT: u32 = 64;
+
+/// Maximum slice of [`LIMIT`] spent listing and deleting stale UPnP rules so a
+/// slow router with a crowded table still has time left to grant the transfer's
+/// own mapping (#462).
+const UPNP_CLEANUP_BUDGET: Duration = Duration::from_millis(500);
+
+/// Latest point within [`UPNP_CLEANUP_BUDGET`] at which listing continues once
+/// at least one stale rule has been found, reserving the remaining time for
+/// `DeletePortMapping` (#462).
+const UPNP_SCAN_BUDGET: Duration = Duration::from_millis(350);
+
 type Igd = igd_next::aio::Gateway<Tokio>;
 
 /// Which router to ask.
@@ -121,10 +135,10 @@ static RELEASING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Counts, for [`released`], one UPnP attempt, mapping or delete, one
-/// PCP or NAT-PMP race loser waiting for its answer (#461), or the second
-/// copy of a PCP or NAT-PMP release (#502), that may still leave a port
-/// open. Dropping it, also with a future that never ran, takes it off the
-/// count.
+/// PCP or NAT-PMP race loser waiting for its answer (#461, #463), or the
+/// second copy of a PCP or NAT-PMP release (#502), that may still leave a
+/// port open. Dropping it, also with a future that never ran, takes it off
+/// the count.
 #[derive(Debug)]
 struct Pending;
 
@@ -150,24 +164,96 @@ impl Drop for Pending {
 
 /// Wait, at most [`LIMIT`], until no UPnP attempt is still under way,
 /// every dropped UPnP mapping has been deleted, every PCP or NAT-PMP
-/// release has gone out twice (#502), and every PCP or NAT-PMP race loser
-/// has had its answer and released a second mapping (#461). What is still
-/// under way when `LIMIT` runs out is not waited for. A
-/// process about to exit calls this before it shuts its runtime down;
-/// without it the delete or release dies with the runtime and the port
-/// stays open until its lease runs out.
+/// release has gone out twice (#502), every PCP or NAT-PMP race loser has
+/// had its answer and released a second mapping (#461, #463), and any
+/// stopped transfer's detached linger task has finished its brief
+/// post-drain wait and dropped its endpoint and relay link (#555). What is
+/// still under way when `LIMIT` runs out is not waited for. A process about
+/// to exit calls this before it shuts its runtime down; without it the
+/// delete, release or post-drain `CONNECTION_CLOSE` dies with the runtime.
 pub async fn released() {
     use std::sync::atomic::Ordering;
-    let _ = tokio::time::timeout(LIMIT, async {
+    let ports = async {
         loop {
             let notified = RELEASED.notified();
+            tokio::pin!(notified);
+            // Register before checking, so a release in between is not missed.
+            notified.as_mut().enable();
             if RELEASING.load(Ordering::Acquire) == 0 {
                 return;
             }
             notified.await;
         }
+    };
+    let _ = tokio::time::timeout(LIMIT, async {
+        tokio::join!(ports, crate::finish_lingering_stops());
     })
     .await;
+}
+
+/// A UPnP mapping held or being requested by this process, so
+/// [`clear_stale_upnp`] never deletes a live sibling transfer's port (#462).
+#[derive(Clone, Copy, Debug)]
+struct ActiveUpnpEntry {
+    id: u64,
+    gateway: SocketAddr,
+    internal_port: u16,
+    external_port: Option<u16>,
+}
+
+static ACTIVE_UPNP_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static ACTIVE_UPNP: std::sync::Mutex<Vec<ActiveUpnpEntry>> = std::sync::Mutex::new(Vec::new());
+
+/// Guard keeping an active UPnP mapping registered in [`ACTIVE_UPNP`] until its
+/// [`Mapping`] is released (#462).
+#[derive(Debug)]
+struct ActiveUpnp(u64);
+
+impl ActiveUpnp {
+    fn register(gateway: SocketAddr, internal_port: u16) -> Self {
+        let id = ACTIVE_UPNP_NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mut active = ACTIVE_UPNP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.push(ActiveUpnpEntry {
+            id,
+            gateway,
+            internal_port,
+            external_port: None,
+        });
+        Self(id)
+    }
+
+    fn set_external(&self, external_port: u16) {
+        let mut active = ACTIVE_UPNP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = active.iter_mut().find(|e| e.id == self.0) {
+            entry.external_port = Some(external_port);
+        }
+    }
+}
+
+impl Drop for ActiveUpnp {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_UPNP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|e| e.id != self.0);
+    }
+}
+
+fn is_active_upnp(gateway: SocketAddr, internal_port: u16, external_port: u16) -> bool {
+    let active = ACTIVE_UPNP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    active.iter().any(|e| {
+        e.gateway == gateway
+            && match e.external_port {
+                Some(ext) => ext == external_port,
+                None => e.internal_port == internal_port,
+            }
+    })
 }
 
 /// What it takes to ask the router to close a port.
@@ -181,6 +267,7 @@ enum Release {
     Upnp {
         gateway: Arc<Igd>,
         external_port: u16,
+        active: ActiveUpnp,
     },
 }
 
@@ -209,11 +296,13 @@ impl Release {
             Self::Upnp {
                 gateway,
                 external_port,
+                active,
             } => {
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     let pending = Pending::new();
                     rt.spawn(async move {
                         let _pending = pending;
+                        let _active = active;
                         let _ = tokio::time::timeout(
                             LIMIT,
                             gateway.remove_port(PortMappingProtocol::UDP, external_port),
@@ -226,11 +315,17 @@ impl Release {
     }
 }
 
-/// The protocol that lost the race for the mapping, still waiting for its
-/// answer (#425).
-struct Loser {
-    answer: std::pin::Pin<Box<dyn Future<Output = Option<SocketAddr>> + Send>>,
+/// What a race loser eventually opened (#425, #463).
+struct LoserAnswer {
+    external: SocketAddr,
     release: Release,
+    chained: Option<LaterSlot>,
+}
+
+/// The protocol that lost the race for the mapping, still waiting for its
+/// answer (#425, #463).
+struct Loser {
+    answer: std::pin::Pin<Box<dyn Future<Output = Option<LoserAnswer>> + Send>>,
 }
 
 /// A loser's release that waits for the winner's [`Mapping`] to go.
@@ -239,18 +334,68 @@ struct Later {
     /// The mapping was dropped (or never made): send at once.
     now: bool,
     release: Option<Release>,
+    chained: Option<LaterSlot>,
 }
 
 type LaterSlot = Arc<std::sync::Mutex<Later>>;
 
 impl Loser {
+    fn udp(
+        answer: impl Future<Output = Option<SocketAddr>> + Send + 'static,
+        release: Release,
+    ) -> Self {
+        Self {
+            answer: Box::pin(async move {
+                Some(LoserAnswer {
+                    external: answer.await?,
+                    release,
+                    chained: None,
+                })
+            }),
+        }
+    }
+
+    fn from_map_udp(udp: impl Future<Output = Udp> + Send + 'static) -> Self {
+        Self {
+            answer: Box::pin(async move {
+                let Udp::Mapped(mut m) = udp.await else {
+                    return None;
+                };
+                m.renew.abort();
+                let release = m.release.take()?;
+                let chained = std::mem::take(&mut m.later);
+                Some(LoserAnswer {
+                    external: m.external,
+                    release,
+                    chained: Some(chained),
+                })
+            }),
+        }
+    }
+
+    fn from_upnp(task: tokio::task::JoinHandle<Option<Mapping>>) -> Self {
+        Self {
+            answer: Box::pin(async move {
+                let mut m = task.await.ok()??;
+                m.renew.abort();
+                let release = m.release.take()?;
+                let chained = std::mem::take(&mut m.later);
+                Some(LoserAnswer {
+                    external: m.external,
+                    release,
+                    chained: Some(chained),
+                })
+            }),
+        }
+    }
+
     /// What to do with the loser's mapping once its answer comes, if it
     /// comes within [`LIMIT`] (a later one is not waited for, and the
     /// router closes that mapping once its lifetime ends):
     /// - on another external port than the winner's, `kept`, it is a
     ///   second mapping: released at once;
     /// - on the same port it is, in a router that keeps one table for
-    ///   both protocols, the winner's own mapping, perhaps now held under
+    ///   these protocols, the winner's own mapping, perhaps now held under
     ///   the loser's protocol (miniupnpd relabels a rule that NAT-PMP
     ///   asks for again; unverified). Releasing it now would close the
     ///   port in use, so the release waits in `later` and goes with the
@@ -258,11 +403,19 @@ impl Loser {
     /// - with no winner kept (`None`: its mapping was not usable), it is
     ///   released at once.
     async fn close(self, kept: Option<u16>, later: LaterSlot) {
-        let Ok(Some(external)) = tokio::time::timeout(LIMIT, self.answer).await else {
+        let Ok(Some(LoserAnswer {
+            external,
+            release,
+            chained,
+        })) = tokio::time::timeout(LIMIT, self.answer).await
+        else {
             return;
         };
         if kept != Some(external.port()) {
-            self.release.send();
+            release.send();
+            if let Some(c) = chained {
+                release_later(&c);
+            }
             return;
         }
         let mut slot = later
@@ -270,23 +423,43 @@ impl Loser {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.now {
             drop(slot);
-            self.release.send();
+            release.send();
+            if let Some(c) = chained {
+                release_later(&c);
+            }
         } else {
-            slot.release = Some(self.release);
+            slot.release = Some(release);
+            slot.chained = chained;
         }
     }
+}
+
+/// Spawn `loser` counted in [`RELEASING`] before the task runs, so a process
+/// that exits right after dropping the mapping still waits for it (#461, #463).
+fn spawn_loser(loser: Loser, kept: Option<u16>, later: &LaterSlot) {
+    let pending = Pending::new();
+    let later = Arc::clone(later);
+    tokio::spawn(async move {
+        let _pending = pending;
+        loser.close(kept, later).await;
+    });
 }
 
 /// Send a loser's release that waited for the mapping, or let a loser
 /// still waiting for its answer send it at once.
 fn release_later(later: &LaterSlot) {
-    let mut slot = later
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    slot.now = true;
-    if let Some(r) = slot.release.take() {
-        drop(slot);
+    let (release, chained) = {
+        let mut slot = later
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.now = true;
+        (slot.release.take(), slot.chained.take())
+    };
+    if let Some(r) = release {
         r.send();
+    }
+    if let Some(c) = chained {
+        release_later(&c);
     }
 }
 
@@ -298,14 +471,14 @@ fn release_later(later: &LaterSlot) {
 pub fn start(gateway: Gateway, port: u16) -> Asking {
     match gateway.address() {
         Some(target) => start_at(target, Some(SocketAddr::new(target.ip(), SSDP_PORT)), port),
-        None => Asking {
-            task: tokio::spawn(async { None }),
-            upnp: watch::channel(Upnp::Searching).1,
-        },
+        None => Asking::none(),
     }
 }
 
 fn start_at(target: SocketAddr, ssdp: Option<SocketAddr>, port: u16) -> Asking {
+    if port == 0 || !target.is_ipv4() {
+        return Asking::none();
+    }
     let (upnp_tx, upnp) = watch::channel(Upnp::Searching);
     // Counted from now: the task may not have run yet when the process
     // decides to exit.
@@ -325,17 +498,27 @@ fn start_at(target: SocketAddr, ssdp: Option<SocketAddr>, port: u16) -> Asking {
             m
         })
     });
-    Asking { task, upnp }
+    Asking {
+        task: Some(task),
+        upnp,
+    }
 }
 
 /// A mapping being asked for, from [`start`].
 pub struct Asking {
-    task: tokio::task::JoinHandle<Option<Mapping>>,
+    task: Option<tokio::task::JoinHandle<Option<Mapping>>>,
     /// How far UPnP has got.
     upnp: watch::Receiver<Upnp>,
 }
 
 impl Asking {
+    fn none() -> Self {
+        Self {
+            task: None,
+            upnp: watch::channel(Upnp::Failed).1,
+        }
+    }
+
     /// The mapping, waiting at most `grace` more for it.
     ///
     /// PCP and NAT-PMP answer within milliseconds, but UPnP takes several
@@ -344,7 +527,8 @@ impl Asking {
     /// on until the attempt ends, at most [`LIMIT`] after [`start`]. A mapping
     /// that comes after the wait is dropped, which releases it.
     pub async fn wait(mut self, grace: Duration) -> Option<Mapping> {
-        match tokio::time::timeout(grace, &mut self.task).await {
+        let mut task = self.task.take()?;
+        match tokio::time::timeout(grace, &mut task).await {
             Ok(got) => got.ok().flatten(),
             Err(_) if *self.upnp.borrow() == Upnp::Found => {
                 let mut upnp = self.upnp;
@@ -356,7 +540,7 @@ impl Asking {
                     }
                 };
                 tokio::select! {
-                    got = self.task => got.ok().flatten(),
+                    got = task => got.ok().flatten(),
                     () = failed => None,
                 }
             }
@@ -378,8 +562,8 @@ enum Upnp {
 /// PCP and NAT-PMP at `target`, and UPnP at `ssdp` when given. UPnP runs
 /// alongside: whichever gives a mapping first is used. PCP and NAT-PMP
 /// usually answer within milliseconds, while UPnP is still searching, and
-/// then UPnP sends no SOAP action. `upnp` tells how far UPnP has got. A UPnP mapping that comes too late is dropped
-/// with its task, and so released.
+/// then UPnP sends no SOAP action. `upnp_state` tells how far UPnP has got.
+/// A loser's mapping that completes later is released (#425, #463).
 async fn map_with(
     target: SocketAddr,
     ssdp: Option<SocketAddr>,
@@ -396,9 +580,12 @@ async fn map_with(
     // exchange takes the other's answers.
     let pmp_socket = connected(target).await?;
 
-    // Dropping `stop` tells the UPnP task its mapping is not wanted.
+    // Dropping `stop` tells the UPnP task its mapping is not wanted; sending
+    // on `won` stops PCP and NAT-PMP from transmitting further requests once
+    // UPnP has already mapped a port (#463).
     let (stop, stopped) = oneshot::channel::<()>();
-    let mut upnp = ssdp.map(|at| {
+    let (won_tx, won_rx) = watch::channel(None);
+    let upnp = ssdp.map(|at| {
         tokio::spawn(upnp(
             at,
             SocketAddr::new(client, port),
@@ -407,17 +594,28 @@ async fn map_with(
             pending,
         ))
     });
-    let udp = map_udp(pcp_socket, pmp_socket, client, port);
-    tokio::pin!(udp);
-    let result = match upnp.as_mut() {
-        Some(task) => tokio::select! {
+    let mut udp = Box::pin(map_udp(pcp_socket, pmp_socket, client, port, won_rx));
+    let result = match upnp {
+        Some(mut task) => tokio::select! {
             got = &mut udp => match got {
-                Udp::Mapped(m) => Some(m),
-                Udp::Refused => None,
+                Udp::Mapped(m) => {
+                    drop(stop);
+                    spawn_loser(Loser::from_upnp(task), Some(m.external.port()), &m.later);
+                    return Some(m);
+                }
+                Udp::Refused => {
+                    drop(stop);
+                    spawn_loser(Loser::from_upnp(task), None, &LaterSlot::default());
+                    return None;
+                }
                 Udp::Nothing => task.await.ok().flatten(),
             },
-            got = &mut *task => match got.ok().flatten() {
-                Some(m) => Some(m),
+            got = &mut task => match got.ok().flatten() {
+                Some(m) => {
+                    won_tx.send_replace(Some(Instant::now()));
+                    spawn_loser(Loser::from_map_udp(udp), Some(m.external.port()), &m.later);
+                    Some(m)
+                }
                 None => match udp.await {
                     Udp::Mapped(m) => Some(m),
                     Udp::Refused | Udp::Nothing => None,
@@ -446,6 +644,7 @@ async fn map_udp(
     pmp_socket: Arc<UdpSocket>,
     client: IpAddr,
     port: u16,
+    won: watch::Receiver<Option<Instant>>,
 ) -> Udp {
     let mut nonce = [0u8; 12];
     if getrandom::fill(&mut nonce).is_err() {
@@ -454,7 +653,8 @@ async fn map_udp(
     let pcp = Held::Pcp { nonce, client };
     let mut pcp_try = Box::pin({
         let socket = Arc::clone(&pcp_socket);
-        async move { ask(&socket, pcp, port).await }
+        let won = won.clone();
+        async move { ask(&socket, pcp, port, Some(&won)).await }
     });
     // Set once the NAT-PMP mapping request has gone out: from then on the
     // router may hold a NAT-PMP mapping even if PCP wins (#425).
@@ -465,9 +665,14 @@ async fn map_udp(
     let pmp_try = |wait: Duration| {
         let socket = Arc::clone(&pmp_socket);
         let asked = Arc::clone(&pmp_asked);
+        let mut won = won.clone();
         async move {
-            tokio::time::sleep(wait).await;
-            ask_pmp(&socket, port, &asked).await
+            tokio::select! {
+                biased;
+                () = upnp_won(&mut won) => return None,
+                () = tokio::time::sleep(wait) => {}
+            }
+            ask_pmp(&socket, port, &asked, won).await
         }
     };
     let mut pmp_soon = Box::pin(pmp_try(RESEND));
@@ -478,17 +683,19 @@ async fn map_udp(
                 // it keeps listening for the answer, so that a second
                 // mapping can be closed (#425); if not, it stops here and
                 // never asks.
-                let loser = pmp_asked.load(Ordering::Acquire).then(|| Loser {
-                    answer: Box::pin(async move {
-                        pmp_soon
-                            .await
-                            .and_then(|(e, l)| (l != 0 && e.port() != 0).then_some(e))
-                    }),
-                    release: Release::Udp {
-                        socket: Arc::clone(&pmp_socket),
-                        held: Held::Pmp,
-                        port,
-                    },
+                let loser = pmp_asked.load(Ordering::Acquire).then(|| {
+                    Loser::udp(
+                        async move {
+                            pmp_soon
+                                .await
+                                .and_then(|(e, l)| (l != 0 && e.port() != 0).then_some(e))
+                        },
+                        Release::Udp {
+                            socket: Arc::clone(&pmp_socket),
+                            held: Held::Pmp,
+                            port,
+                        },
+                    )
                 });
                 (pcp, pcp_socket, external, lifetime, loser)
             }
@@ -508,19 +715,19 @@ async fn map_udp(
         got = &mut pmp_soon => match got {
             Some((external, lifetime)) => {
                 // The PCP try lost; its request went out first of all.
-                let loser = Loser {
-                    answer: Box::pin(async move {
+                let loser = Loser::udp(
+                    async move {
                         match pcp_try.await {
                             Got::Mapped(e, l) if l != 0 => Some(e),
                             _ => None,
                         }
-                    }),
-                    release: Release::Udp {
+                    },
+                    Release::Udp {
                         socket: Arc::clone(&pcp_socket),
                         held: pcp,
                         port,
                     },
-                };
+                );
                 (Held::Pmp, pmp_socket, external, lifetime, Some(loser))
             }
             None => match pcp_try.await {
@@ -533,15 +740,7 @@ async fn map_udp(
     let usable = lifetime != 0 && public(external.ip());
     let later = LaterSlot::default();
     if let Some(loser) = loser {
-        let kept = usable.then_some(external.port());
-        // Counted from now, before the task runs: the process may exit
-        // as soon as the mapping goes (#461).
-        let pending = Pending::new();
-        let later = Arc::clone(&later);
-        tokio::spawn(async move {
-            let _pending = pending;
-            loser.close(kept, later).await;
-        });
+        spawn_loser(loser, usable.then_some(external.port()), &later);
     }
     let release = Release::Udp {
         socket: Arc::clone(&socket),
@@ -614,6 +813,17 @@ fn search_options(ssdp: SocketAddr) -> SearchOptions {
     options
 }
 
+fn clone_search_options(o: &SearchOptions) -> SearchOptions {
+    let mut copy = SearchOptions::default();
+    copy.bind_addr = o.bind_addr;
+    copy.broadcast_address = o.broadcast_address;
+    copy.timeout = o.timeout;
+    copy.single_search_timeout = o.single_search_timeout;
+    copy.gateway_ip_version = o.gateway_ip_version;
+    copy.allowed_gateway_ips = o.allowed_gateway_ips.clone();
+    copy
+}
+
 async fn upnp_with(
     ssdp: SocketAddr,
     options: SearchOptions,
@@ -625,20 +835,46 @@ async fn upnp_with(
     // this task any more.
     let started = Instant::now();
     let deadline = started.checked_add(LIMIT)?;
+    let search_deadline = started
+        .checked_add(
+            options
+                .timeout
+                .unwrap_or_else(|| LIMIT.saturating_sub(RESEND)),
+        )?
+        .min(deadline);
     let stopped = |stop: &mut oneshot::Receiver<()>| {
         !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty))
     };
     // The search only reads the gateway's description, so it starts at
     // once: UPnP takes several requests and would otherwise come too late
-    // for `HINTS`.
-    let gateway = tokio::select! {
-        _ = &mut stop => return None,
-        got = tokio::time::timeout_at(deadline, igd_next::aio::tokio::search_gateway(options)) => got.ok()?.ok()?,
+    // for `HINTS`. If a non-gateway LAN host answers SSDP first, ignore it
+    // and retry briefly (bounded by `search_deadline` and retry count)
+    // instead of aborting UPnP on the first stray packet (#767).
+    let mut stray_replies = 0u8;
+    let gateway = loop {
+        let got = tokio::select! {
+            _ = &mut stop => return None,
+            got = tokio::time::timeout_at(
+                search_deadline,
+                igd_next::aio::tokio::search_gateway(clone_search_options(&options)),
+            ) => got,
+        };
+        match got {
+            Ok(Ok(gw)) if gw.addr.ip() == ssdp.ip() => break gw,
+            Ok(Ok(_)) => {
+                stray_replies = stray_replies.saturating_add(1);
+                if stray_replies >= 4 || stopped(&mut stop) || Instant::now() >= search_deadline {
+                    return None;
+                }
+                tokio::select! {
+                    _ = &mut stop => return None,
+                    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+            _ => return None,
+        }
     };
-    // `igd-next` checks only that the description is on a trusted address
-    // (the gateway's, see `search_options`) or on the address that
-    // answered; a LAN host describing itself is refused here.
-    if gateway.addr.ip() != ssdp.ip() || stopped(&mut stop) {
+    if stopped(&mut stop) {
         return None;
     }
     state.send_replace(Upnp::Found);
@@ -655,6 +891,15 @@ async fn upnp_with(
     if !public(external_ip) || stopped(&mut stop) {
         return None;
     }
+    if !local.ip().is_ipv4() {
+        return None;
+    }
+    if clear_stale_upnp(&gateway, local, deadline, &mut stop).await == UpnpCleanup::Stopped
+        || stopped(&mut stop)
+    {
+        return None;
+    }
+    let active = ActiveUpnp::register(gateway.addr, local.port());
     // Cut off at the deadline, a request the router has already carried
     // out leaves a mapping we never learn of, open until its lease ends.
     let external_port = tokio::time::timeout_at(
@@ -665,6 +910,7 @@ async fn upnp_with(
     .ok()?
     .ok()
     .filter(|p| *p != 0)?;
+    active.set_external(external_port);
     let gateway = Arc::new(gateway);
     let renew = tokio::spawn(renew_upnp(
         Arc::clone(&gateway),
@@ -678,10 +924,137 @@ async fn upnp_with(
         release: Some(Release::Upnp {
             gateway,
             external_port,
+            active,
         }),
         pending: None,
         later: LaterSlot::default(),
     })
+}
+
+/// Whether [`clear_stale_upnp`] finished normally or observed cancellation (#462).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpnpCleanup {
+    Proceed,
+    Stopped,
+}
+
+/// Whether a local UDP socket already holds `port` on `local_ip` or on the
+/// IPv4/IPv6 wildcard address (including a dual-stack `[::]:port` QUIC socket
+/// in another TotalDrop process on Windows, where WinSock2 permits `AF_INET`
+/// binds alongside a non-exclusive `AF_INET6` wildcard socket) (#462).
+fn udp_port_in_use(local_ip: Ipv4Addr, port: u16) -> bool {
+    let in_use = |err: &std::io::Error| {
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+        )
+    };
+    let busy_v4 = |ip: Ipv4Addr| {
+        std::net::UdpSocket::bind(SocketAddr::from((ip, port)))
+            .err()
+            .is_some_and(|e| in_use(&e))
+    };
+    let busy_v6 = || {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let Ok(sock) = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)) else {
+            return false;
+        };
+        let _ = sock.set_only_v6(false);
+        sock.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())
+            .err()
+            .is_some_and(|e| in_use(&e))
+    };
+    busy_v4(local_ip)
+        || (local_ip != Ipv4Addr::UNSPECIFIED && busy_v4(Ipv4Addr::UNSPECIFIED))
+        || busy_v6()
+}
+
+/// Whether a UPnP mapping entry on `gateway` is a leftover
+/// [`UPNP_DESCRIPTION`] wildcard UDP forward to `local`'s IPv4 address that is
+/// held neither by this process nor by another open local UDP socket (#462).
+fn is_stale_totaldrop_entry(
+    entry: &igd_next::PortMappingEntry,
+    gateway: SocketAddr,
+    local: SocketAddr,
+) -> bool {
+    let IpAddr::V4(local_ip) = local.ip() else {
+        return false;
+    };
+    entry.port_mapping_description == UPNP_DESCRIPTION
+        && entry.protocol == PortMappingProtocol::UDP
+        && entry.remote_host.is_empty()
+        && entry.external_port != 0
+        && entry.internal_port != 0
+        && entry.internal_client.trim().parse::<Ipv4Addr>() == Ok(local_ip)
+        && !is_active_upnp(gateway, entry.internal_port, entry.external_port)
+        && (entry.internal_port == local.port() || !udp_port_in_use(local_ip, entry.internal_port))
+}
+
+/// Scan up to [`UPNP_SCAN_LIMIT`] existing mappings on `gateway` within
+/// [`UPNP_CLEANUP_BUDGET`] (capped at `deadline`, and stopping the scan at
+/// [`UPNP_SCAN_BUDGET`] once at least one stale rule has been found so time
+/// remains to delete it), collecting stale [`UPNP_DESCRIPTION`] UDP rules for
+/// `local` first so index shifts from `DeletePortMapping` cannot skip
+/// back-to-back stale entries, then delete them (#462). Listing or deletion
+/// errors are ignored so a minimal IGD still proceeds to `add_any_port`.
+async fn clear_stale_upnp(
+    gateway: &Igd,
+    local: SocketAddr,
+    deadline: Instant,
+    stop: &mut oneshot::Receiver<()>,
+) -> UpnpCleanup {
+    if !gateway.control_schema.contains_key("DeletePortMapping") {
+        return UpnpCleanup::Proceed;
+    }
+    let now = Instant::now();
+    let cleanup_deadline = now
+        .checked_add(UPNP_CLEANUP_BUDGET)
+        .map_or(deadline, |d| d.min(deadline));
+    let scan_with_stale_deadline = now
+        .checked_add(UPNP_SCAN_BUDGET)
+        .map_or(cleanup_deadline, |d| d.min(cleanup_deadline));
+    let mut stale: Vec<u16> = Vec::new();
+    for index in 0..UPNP_SCAN_LIMIT {
+        let step_deadline = if stale.is_empty() {
+            cleanup_deadline
+        } else {
+            scan_with_stale_deadline
+        };
+        if Instant::now() >= step_deadline {
+            break;
+        }
+        let fetched = tokio::select! {
+            _ = &mut *stop => return UpnpCleanup::Stopped,
+            got = tokio::time::timeout_at(
+                step_deadline,
+                gateway.get_generic_port_mapping_entry(index),
+            ) => got,
+        };
+        let Ok(Ok(entry)) = fetched else {
+            break;
+        };
+        if is_stale_totaldrop_entry(&entry, gateway.addr, local)
+            && !stale.contains(&entry.external_port)
+        {
+            stale.push(entry.external_port);
+        }
+    }
+    for external_port in stale {
+        if Instant::now() >= cleanup_deadline {
+            break;
+        }
+        let deleted = tokio::select! {
+            _ = &mut *stop => return UpnpCleanup::Stopped,
+            got = tokio::time::timeout_at(
+                cleanup_deadline,
+                gateway.remove_port(PortMappingProtocol::UDP, external_port),
+            ) => got,
+        };
+        if deleted.is_err() {
+            break;
+        }
+    }
+    UpnpCleanup::Proceed
 }
 
 /// Keep a UPnP mapping alive: asking again for the same external port
@@ -734,8 +1107,21 @@ fn request(held: Held, port: u16, lifetime: u32) -> Vec<u8> {
     }
 }
 
+/// Resolve once UPnP has won; if the sender is dropped without UPnP winning,
+/// wait forever (same pattern as [`Asking::wait`]) (#463).
+async fn upnp_won(won: &mut watch::Receiver<Option<Instant>>) {
+    if won.wait_for(Option::is_some).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Send the mapping request for `held` and read the answer.
-async fn ask(socket: &UdpSocket, held: Held, port: u16) -> Got {
+async fn ask(
+    socket: &UdpSocket,
+    held: Held,
+    port: u16,
+    won: Option<&watch::Receiver<Option<Instant>>>,
+) -> Got {
     let msg = request(held, port, LIFETIME);
     let parse = |m: &[u8]| -> Option<Got> {
         match held {
@@ -756,17 +1142,34 @@ async fn ask(socket: &UdpSocket, held: Held, port: u16) -> Got {
             }),
         }
     };
-    exchange(socket, &msg, parse).await.unwrap_or(Got::Silent)
+    exchange(socket, &msg, won, parse)
+        .await
+        .unwrap_or(Got::Silent)
 }
 
 /// NAT-PMP: the public address, then the mapping.
-/// `asked` is set just before the mapping request goes out.
-async fn ask_pmp(socket: &UdpSocket, port: u16, asked: &AtomicBool) -> Option<(SocketAddr, u32)> {
-    let ip = exchange(socket, &wire::pmp_address(), wire::parse_pmp_address)
-        .await?
-        .ok()?;
+/// `asked` is set just before the mapping request goes out; if `won` fires
+/// before then (UPnP won), the address lookup stops at once and no mapping
+/// request is sent (#463).
+async fn ask_pmp(
+    socket: &UdpSocket,
+    port: u16,
+    asked: &AtomicBool,
+    mut won: watch::Receiver<Option<Instant>>,
+) -> Option<(SocketAddr, u32)> {
+    let addr_req = wire::pmp_address();
+    let ip = tokio::select! {
+        biased;
+        () = upnp_won(&mut won) => return None,
+        got = exchange(socket, &addr_req, None, wire::parse_pmp_address) => {
+            got?.ok()?
+        }
+    };
+    if won.borrow().is_some() {
+        return None;
+    }
     asked.store(true, Ordering::Release);
-    match ask(socket, Held::Pmp, port).await {
+    match ask(socket, Held::Pmp, port, Some(&won)).await {
         Got::Mapped(external, lifetime) => {
             Some((SocketAddr::from((ip, external.port())), lifetime))
         }
@@ -775,15 +1178,27 @@ async fn ask_pmp(socket: &UdpSocket, port: u16, asked: &AtomicBool) -> Option<(S
 }
 
 /// Send `msg` up to [`TRIES`] times and return the first datagram `parse`
-/// accepts. Datagrams it refuses (stray or forged answers) are skipped.
+/// accepts. Datagrams it refuses (stray or forged answers) are skipped. `won`
+/// is checked between attempts: once UPnP has mapped a port, no further
+/// packet is sent, and an in-flight attempt finishes its [`RESEND`] window
+/// (then listens up to [`RESEND`] after `won`) for a late answer (#463).
 async fn exchange<T>(
     socket: &UdpSocket,
     msg: &[u8],
+    won: Option<&watch::Receiver<Option<Instant>>>,
     parse: impl Fn(&[u8]) -> Option<T>,
 ) -> Option<T> {
+    let won_at = || won.and_then(|w| *w.borrow());
     let mut buf = [0u8; wire::PCP_MAX_LEN];
+    let mut sent = false;
+    let mut tail: Option<Instant> = None;
     for _ in 0..TRIES {
+        if let Some(at) = won_at() {
+            tail = sent.then(|| at.checked_add(RESEND)).flatten();
+            break;
+        }
         socket.send(msg).await.ok()?;
+        sent = true;
         let deadline = Instant::now().checked_add(RESEND)?;
         loop {
             let n = match tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
@@ -792,6 +1207,21 @@ async fn exchange<T>(
                 // error on a connected socket: no server there.
                 Ok(Err(_)) => return None,
                 Err(_) => break,
+            };
+            if let Some(got) = buf.get(..n).and_then(&parse) {
+                return Some(got);
+            }
+        }
+        if let Some(at) = won_at() {
+            tail = at.checked_add(RESEND);
+            break;
+        }
+    }
+    if let Some(deadline) = tail {
+        while Instant::now() < deadline {
+            let n = match tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) | Err(_) => break,
             };
             if let Some(got) = buf.get(..n).and_then(&parse) {
                 return Some(got);
@@ -817,7 +1247,7 @@ async fn renew(socket: Arc<UdpSocket>, held: Held, port: u16, lifetime: u32) {
             return;
         };
         tokio::time::sleep_until(at).await;
-        if let Got::Mapped(_, granted) = ask(&socket, held, port).await
+        if let Got::Mapped(_, granted) = ask(&socket, held, port, None).await
             && granted != 0
         {
             (next, expiry) = granted_at(granted);
@@ -1654,7 +2084,8 @@ mod tests {
 
     #[test]
     fn default_route_gateway_is_read() {
-        let table = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+        let table = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\
+                     \tMask\t\tMTU\tWindow\tIRTT\n\
                      enp8s0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n\
                      wg0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\t0\t0\t0\n\
                      enp8s0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
@@ -1682,7 +2113,35 @@ mod tests {
         );
     }
 
-    /// What the fake IGD does with `AddPortMapping`.
+    /// One rule in the fake IGD's port mapping table (#462).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct FakeEntry {
+        remote_host: String,
+        external_port: u16,
+        protocol: &'static str,
+        internal_port: u16,
+        internal_client: String,
+        description: String,
+        lease_duration: u32,
+    }
+
+    impl FakeEntry {
+        fn udp(external_port: u16, client: &str, internal_port: u16, description: &str) -> Self {
+            Self {
+                remote_host: String::new(),
+                external_port,
+                protocol: "UDP",
+                internal_port,
+                internal_client: client.to_string(),
+                description: description.to_string(),
+                lease_duration: 0,
+            }
+        }
+    }
+
+    type IgdTable = Arc<std::sync::Mutex<Vec<FakeEntry>>>;
+
+    /// What the fake IGD does with `AddPortMapping` and listing.
     #[derive(Clone, Copy)]
     enum Igd {
         Maps,
@@ -1693,6 +2152,8 @@ mod tests {
         PermanentOnly,
         /// Its external address is behind another NAT.
         Private,
+        /// Refuses `GetGenericPortMappingEntry` with UPnP error 401.
+        NoListing,
     }
 
     /// A UPnP gateway on loopback: an SSDP responder whose LOCATION points
@@ -1706,11 +2167,25 @@ mod tests {
         ip: &str,
         kind: Igd,
     ) -> (SocketAddr, mpsc::UnboundedReceiver<(String, String)>) {
+        let (at, rx, _) = igd_with_entries(ip, kind, Vec::new()).await;
+        (at, rx)
+    }
+
+    async fn igd_with_entries(
+        ip: &str,
+        kind: Igd,
+        initial: Vec<FakeEntry>,
+    ) -> (
+        SocketAddr,
+        mpsc::UnboundedReceiver<(String, String)>,
+        IgdTable,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let ssdp = UdpSocket::bind((ip, 0)).await.unwrap();
         let http = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
         let at = ssdp.local_addr().unwrap();
         let location = format!("http://{}/rootDesc.xml", http.local_addr().unwrap());
+        let table: IgdTable = Arc::new(std::sync::Mutex::new(initial));
         tokio::spawn(async move {
             let mut buf = [0u8; 1500];
             loop {
@@ -1731,9 +2206,11 @@ mod tests {
             }
         });
         let (tx, rx) = mpsc::unbounded_channel();
+        let table_http = Arc::clone(&table);
         tokio::spawn(async move {
             while let Ok((mut c, _)) = http.accept().await {
                 let tx = tx.clone();
+                let table = Arc::clone(&table_http);
                 tokio::spawn(async move {
                     let mut req = Vec::new();
                     let mut buf = [0u8; 4096];
@@ -1775,7 +2252,7 @@ mod tests {
                     if matches!(kind, Igd::Slow) {
                         tokio::time::sleep(Duration::from_millis(60)).await;
                     }
-                    let (status, xml) = respond(kind, &head, &action);
+                    let (status, xml) = respond(kind, &head, &action, &body, &table);
                     if !action.is_empty() {
                         let _ = tx.send((action, body));
                     }
@@ -1789,16 +2266,24 @@ mod tests {
                 });
             }
         });
-        (at, rx)
+        (at, rx, table)
     }
 
     const WANIP: &str = "urn:schemas-upnp-org:service:WANIPConnection:1";
 
-    fn respond(kind: Igd, head: &str, action: &str) -> (&'static str, String) {
+    fn respond(
+        kind: Igd,
+        head: &str,
+        action: &str,
+        body: &str,
+        table: &IgdTable,
+    ) -> (&'static str, String) {
         let envelope = |inner: String| {
             format!(
-                "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
-                 s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>{inner}</s:Body></s:Envelope>"
+                "<?xml version=\"1.0\"?>\
+                 <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+                 s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+                 <s:Body>{inner}</s:Body></s:Envelope>"
             )
         };
         let ok = |name: &str, args: &str| {
@@ -1806,17 +2291,35 @@ mod tests {
                 "<u:{name}Response xmlns:u=\"{WANIP}\">{args}</u:{name}Response>"
             ))
         };
+        let fault = |code: u16, desc: &str| {
+            (
+                "500 Internal Server Error",
+                envelope(format!(
+                    "<s:Fault><faultcode>s:Client</faultcode>\
+                     <faultstring>UPnPError</faultstring><detail>\
+                     <UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">\
+                     <errorCode>{code}</errorCode>\
+                     <errorDescription>{desc}</errorDescription>\
+                     </UPnPError></detail></s:Fault>"
+                )),
+            )
+        };
         if head.starts_with("GET /rootDesc.xml") {
             return (
                 "200 OK",
                 format!(
-                    "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device>\
-                 <deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType>\
-                 <deviceList><device><deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>\
-                 <deviceList><device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>\
-                 <serviceList><service><serviceType>{WANIP}</serviceType><serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId>\
-                 <SCPDURL>/scpd.xml</SCPDURL><controlURL>/ctl</controlURL><eventSubURL>/evt</eventSubURL></service></serviceList>\
-                 </device></deviceList></device></deviceList></device></root>"
+                    "<?xml version=\"1.0\"?>\
+                     <root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device>\
+                     <deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType>\
+                     <deviceList><device>\
+                     <deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>\
+                     <deviceList><device>\
+                     <deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>\
+                     <serviceList><service><serviceType>{WANIP}</serviceType>\
+                     <serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId>\
+                     <SCPDURL>/scpd.xml</SCPDURL><controlURL>/ctl</controlURL>\
+                     <eventSubURL>/evt</eventSubURL></service></serviceList>\
+                     </device></deviceList></device></deviceList></device></root>"
                 ),
             );
         }
@@ -1830,11 +2333,19 @@ mod tests {
                     .collect();
                 format!("<action><name>{name}</name><argumentList>{args}</argumentList></action>")
             };
+            let listing = if matches!(kind, Igd::NoListing) {
+                String::new()
+            } else {
+                action("GetGenericPortMappingEntry", &["NewPortMappingIndex"])
+            };
             return (
                 "200 OK",
                 format!(
-                    "<?xml version=\"1.0\"?><scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><actionList>{}{}{}</actionList></scpd>",
+                    "<?xml version=\"1.0\"?>\
+                     <scpd xmlns=\"urn:schemas-upnp-org:service-1-0\">\
+                     <actionList>{}{}{}{}</actionList></scpd>",
                     action("GetExternalIPAddress", &[]),
+                    listing,
                     action(
                         "AddPortMapping",
                         &[
@@ -1856,14 +2367,120 @@ mod tests {
             );
         }
         match (action, kind) {
-            ("GetExternalIPAddress", Igd::Private) => ("200 OK", ok(action, "<NewExternalIPAddress>192.168.100.2</NewExternalIPAddress>")),
-            ("GetExternalIPAddress", _) => ("200 OK", ok(action, &format!("<NewExternalIPAddress>{PUBLIC}</NewExternalIPAddress>"))),
-            ("AddPortMapping", Igd::PermanentOnly) => ("500 Internal Server Error", envelope(
-                "<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail>\
-                 <UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>725</errorCode>\
-                 <errorDescription>OnlyPermanentLeasesSupported</errorDescription></UPnPError></detail></s:Fault>".to_string(),
-            )),
-            ("AddPortMapping" | "DeletePortMapping", _) => ("200 OK", ok(action, "")),
+            ("GetExternalIPAddress", Igd::Private) => (
+                "200 OK",
+                ok(
+                    action,
+                    "<NewExternalIPAddress>192.168.100.2</NewExternalIPAddress>",
+                ),
+            ),
+            ("GetExternalIPAddress", _) => (
+                "200 OK",
+                ok(
+                    action,
+                    &format!("<NewExternalIPAddress>{PUBLIC}</NewExternalIPAddress>"),
+                ),
+            ),
+            ("GetGenericPortMappingEntry", Igd::NoListing) => fault(401, "Invalid Action"),
+            ("GetGenericPortMappingEntry", _) => {
+                let Some(idx) =
+                    arg(body, "NewPortMappingIndex").and_then(|s| s.parse::<usize>().ok())
+                else {
+                    return fault(402, "Invalid Args");
+                };
+                let entries = table.lock().unwrap();
+                let Some(e) = entries.get(idx) else {
+                    return fault(713, "SpecifiedArrayIndexInvalid");
+                };
+                (
+                    "200 OK",
+                    ok(
+                        action,
+                        &format!(
+                            "<NewRemoteHost>{}</NewRemoteHost>\
+                             <NewExternalPort>{}</NewExternalPort>\
+                             <NewProtocol>{}</NewProtocol>\
+                             <NewInternalPort>{}</NewInternalPort>\
+                             <NewInternalClient>{}</NewInternalClient>\
+                             <NewEnabled>1</NewEnabled>\
+                             <NewPortMappingDescription>{}</NewPortMappingDescription>\
+                             <NewLeaseDuration>{}</NewLeaseDuration>",
+                            e.remote_host,
+                            e.external_port,
+                            e.protocol,
+                            e.internal_port,
+                            e.internal_client,
+                            e.description,
+                            e.lease_duration,
+                        ),
+                    ),
+                )
+            }
+            ("AddPortMapping", Igd::PermanentOnly) => fault(725, "OnlyPermanentLeasesSupported"),
+            ("AddPortMapping", _) => {
+                let remote_host = arg(body, "NewRemoteHost").unwrap_or_default();
+                let external_port = arg(body, "NewExternalPort")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(0);
+                let protocol = match arg(body, "NewProtocol").as_deref() {
+                    Some("TCP") => "TCP",
+                    _ => "UDP",
+                };
+                let internal_port = arg(body, "NewInternalPort")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(0);
+                let internal_client = arg(body, "NewInternalClient").unwrap_or_default();
+                let description = arg(body, "NewPortMappingDescription").unwrap_or_default();
+                let lease_duration = arg(body, "NewLeaseDuration")
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let mut entries = table.lock().unwrap();
+                if let Some(existing) = entries.iter_mut().find(|e| {
+                    e.remote_host == remote_host
+                        && e.external_port == external_port
+                        && e.protocol == protocol
+                }) {
+                    if existing.internal_client != internal_client
+                        || existing.internal_port != internal_port
+                    {
+                        return fault(718, "ConflictInMappingEntry");
+                    }
+                    existing.description = description;
+                    existing.lease_duration = lease_duration;
+                } else {
+                    entries.push(FakeEntry {
+                        remote_host,
+                        external_port,
+                        protocol,
+                        internal_port,
+                        internal_client,
+                        description,
+                        lease_duration,
+                    });
+                }
+                ("200 OK", ok(action, ""))
+            }
+            ("DeletePortMapping", _) => {
+                let remote_host = arg(body, "NewRemoteHost").unwrap_or_default();
+                let external_port = arg(body, "NewExternalPort")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(0);
+                let protocol = arg(body, "NewProtocol").unwrap_or_default();
+                let mut entries = table.lock().unwrap();
+                let before = entries.len();
+                // Like a real UPnP router, deleting an entry shifts subsequent
+                // entries down in the array (#462).
+                entries.retain(|e| {
+                    !(e.remote_host == remote_host
+                        && e.external_port == external_port
+                        && e.protocol == protocol)
+                });
+                if entries.len() == before {
+                    fault(714, "NoSuchEntryInArray")
+                } else {
+                    ("200 OK", ok(action, ""))
+                }
+            }
             _ => ("404 Not Found", String::new()),
         }
     }
@@ -1892,6 +2509,8 @@ mod tests {
         assert_eq!(m.external().ip(), IpAddr::V4(PUBLIC));
         let (action, _) = seen.recv().await.unwrap();
         assert_eq!(action, "GetExternalIPAddress");
+        let (action, _) = seen.recv().await.unwrap();
+        assert_eq!(action, "GetGenericPortMappingEntry");
         let (action, body) = seen.recv().await.unwrap();
         assert_eq!(action, "AddPortMapping");
         assert_eq!(arg(&body, "NewProtocol").as_deref(), Some("UDP"));
@@ -1927,6 +2546,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(seen.recv().await.unwrap().0, "GetExternalIPAddress");
+        assert_eq!(seen.recv().await.unwrap().0, "GetGenericPortMappingEntry");
         assert_eq!(seen.recv().await.unwrap().0, "AddPortMapping");
         drop(m);
         released().await;
@@ -1956,6 +2576,7 @@ mod tests {
             actions,
             [
                 "GetExternalIPAddress",
+                "GetGenericPortMappingEntry",
                 "AddPortMapping",
                 "DeletePortMapping"
             ]
@@ -1982,6 +2603,7 @@ mod tests {
         assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
         assert_eq!(m.external().ip(), IpAddr::V4(PUBLIC));
         assert_eq!(seen.recv().await.unwrap().0, "GetExternalIPAddress");
+        assert_eq!(seen.recv().await.unwrap().0, "GetGenericPortMappingEntry");
         assert_eq!(seen.recv().await.unwrap().0, "AddPortMapping");
         drop(m);
     }
@@ -2147,5 +2769,643 @@ mod tests {
         assert_eq!(arg(&body, "NewLeaseDuration").as_deref(), Some("2"));
         renew.abort();
         drop(m);
+    }
+
+    /// #462: two back-to-back stale `TotalDrop` UDP mappings for our IP are
+    /// both deleted before the new mapping is added (even though deleting the
+    /// first shifts the second down to index 0), while another program's
+    /// entry, an entry for another LAN IP, a TCP entry, and a source-specific
+    /// entry are left untouched.
+    #[tokio::test]
+    async fn upnp_clears_stale_totaldrop_mappings_for_our_ip_before_mapping() {
+        let (Gateway::At(silent), _) = router(Router::Silent).await else {
+            unreachable!()
+        };
+        let other_app = FakeEntry::udp(50_003, "127.0.0.1", 29_003, "OtherApp");
+        let other_ip = FakeEntry::udp(50_004, "192.0.2.99", 29_004, UPNP_DESCRIPTION);
+        let tcp_entry = FakeEntry {
+            protocol: "TCP",
+            ..FakeEntry::udp(50_005, "127.0.0.1", 29_005, UPNP_DESCRIPTION)
+        };
+        let remote_filtered = FakeEntry {
+            remote_host: "198.51.100.1".to_string(),
+            ..FakeEntry::udp(50_006, "127.0.0.1", 29_006, UPNP_DESCRIPTION)
+        };
+        let initial = vec![
+            FakeEntry::udp(50_001, "127.0.0.1", 29_001, UPNP_DESCRIPTION),
+            FakeEntry::udp(50_002, " 127.0.0.1 ", 29_002, UPNP_DESCRIPTION),
+            other_app.clone(),
+            other_ip.clone(),
+            tcp_entry.clone(),
+            remote_filtered.clone(),
+        ];
+        let (ssdp, mut seen, table) = igd_with_entries("127.0.0.1", Igd::Maps, initial).await;
+
+        let m = tokio::time::timeout(LIMIT, map_with(silent, Some(ssdp), 40_000, unseen(), None))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut deleted_before_add = Vec::new();
+        loop {
+            let (action, body) = seen.recv().await.unwrap();
+            if action == "DeletePortMapping" {
+                deleted_before_add.push(arg(&body, "NewExternalPort").unwrap());
+            } else if action == "AddPortMapping" {
+                break;
+            }
+        }
+        assert_eq!(deleted_before_add, ["50001", "50002"]);
+
+        let new_port = m.external().port();
+        {
+            let entries = table.lock().unwrap();
+            let ports: Vec<u16> = entries.iter().map(|e| e.external_port).collect();
+            assert_eq!(ports, vec![50_003, 50_004, 50_005, 50_006, new_port]);
+        }
+
+        drop(m);
+        released().await;
+        let entries = table.lock().unwrap().clone();
+        assert_eq!(
+            entries,
+            vec![other_app, other_ip, tcp_entry, remote_filtered]
+        );
+    }
+
+    /// #462: listing stops at `UPNP_SCAN_LIMIT` entries (and on a slow router,
+    /// stops at `UPNP_SCAN_BUDGET` once a stale entry is found so time remains
+    /// within `UPNP_CLEANUP_BUDGET` to delete it) without starving
+    /// `AddPortMapping`.
+    #[tokio::test]
+    async fn upnp_scan_stops_at_entry_limit_and_still_maps() {
+        let (Gateway::At(silent), _) = router(Router::Silent).await else {
+            unreachable!()
+        };
+        let mut initial: Vec<FakeEntry> = (0..UPNP_SCAN_LIMIT.saturating_add(10))
+            .map(|i| {
+                let off = u16::try_from(i).unwrap();
+                FakeEntry::udp(
+                    52_000u16.saturating_add(off),
+                    "127.0.0.1",
+                    20_000u16.saturating_add(off),
+                    "OtherApp",
+                )
+            })
+            .collect();
+        initial[5] = FakeEntry::udp(52_005, "127.0.0.1", 20_005, UPNP_DESCRIPTION);
+        let beyond = usize::try_from(UPNP_SCAN_LIMIT.saturating_add(2)).unwrap();
+        initial[beyond] = FakeEntry::udp(59_999, "127.0.0.1", 29_999, UPNP_DESCRIPTION);
+
+        let (ssdp, mut seen, table) = igd_with_entries("127.0.0.1", Igd::Maps, initial).await;
+        let m = tokio::time::timeout(LIMIT, map_with(silent, Some(ssdp), 40_000, unseen(), None))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut list_calls = 0u32;
+        loop {
+            let (action, _) = seen.recv().await.unwrap();
+            if action == "GetGenericPortMappingEntry" {
+                list_calls = list_calls.saturating_add(1);
+            } else if action == "AddPortMapping" {
+                break;
+            }
+        }
+        assert_eq!(list_calls, UPNP_SCAN_LIMIT);
+        {
+            let entries = table.lock().unwrap();
+            assert!(!entries.iter().any(|e| e.external_port == 52_005));
+            assert!(entries.iter().any(|e| e.external_port == 59_999));
+        }
+        drop(m);
+        released().await;
+
+        let mut slow_initial: Vec<FakeEntry> = (0..UPNP_SCAN_LIMIT)
+            .map(|i| {
+                let off = u16::try_from(i).unwrap();
+                FakeEntry::udp(
+                    53_000u16.saturating_add(off),
+                    "127.0.0.1",
+                    21_000u16.saturating_add(off),
+                    "OtherApp",
+                )
+            })
+            .collect();
+        slow_initial[0] = FakeEntry::udp(53_000, "127.0.0.1", 21_000, UPNP_DESCRIPTION);
+        let (ssdp_slow, mut seen_slow, slow_table) =
+            igd_with_entries("127.0.0.1", Igd::Slow, slow_initial).await;
+        let m_slow = tokio::time::timeout(
+            LIMIT,
+            map_with(silent, Some(ssdp_slow), 40_004, unseen(), None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut slow_lists = 0u32;
+        let mut slow_deleted = Vec::new();
+        loop {
+            let (action, body) = seen_slow.recv().await.unwrap();
+            if action == "GetGenericPortMappingEntry" {
+                slow_lists = slow_lists.saturating_add(1);
+            } else if action == "DeletePortMapping" {
+                slow_deleted.push(arg(&body, "NewExternalPort").unwrap());
+            } else if action == "AddPortMapping" {
+                break;
+            }
+        }
+        assert!(
+            (1..UPNP_SCAN_LIMIT).contains(&slow_lists),
+            "expected time budget to stop slow scan early, got {slow_lists} calls"
+        );
+        assert_eq!(
+            slow_deleted,
+            ["53000"],
+            "stale rule found before scan deadline must still be deleted"
+        );
+        assert!(
+            !slow_table
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.external_port == 53_000)
+        );
+        drop(m_slow);
+        released().await;
+    }
+
+    /// #462: an active `Mapping` held in this process, as well as a UDP port
+    /// bound by another live TotalDrop process (dual-stack `bind_socket` or
+    /// IPv4 socket, with `ACTIVE_UPNP` empty for it), is preserved when
+    /// clearing stale rules; a minimal IGD that refuses
+    /// `GetGenericPortMappingEntry` still maps too.
+    #[tokio::test]
+    async fn upnp_keeps_an_active_mapping_and_tolerates_unlisted_gateways() {
+        let (Gateway::At(silent), _) = router(Router::Silent).await else {
+            unreachable!()
+        };
+        let other_proc_quic = crate::transport::bind_socket().unwrap();
+        let quic_port = other_proc_quic.local_addr().unwrap().port();
+        let other_proc_v4 = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let v4_port = other_proc_v4.local_addr().unwrap().port();
+
+        let (ssdp, _seen, table) = igd_with_entries("127.0.0.1", Igd::Maps, Vec::new()).await;
+
+        let m1 = tokio::time::timeout(LIMIT, map_with(silent, Some(ssdp), 40_001, unseen(), None))
+            .await
+            .unwrap()
+            .unwrap();
+        let port1 = m1.external().port();
+        {
+            let mut entries = table.lock().unwrap();
+            entries.push(FakeEntry::udp(
+                50_097,
+                "127.0.0.1",
+                quic_port,
+                UPNP_DESCRIPTION,
+            ));
+            entries.push(FakeEntry::udp(
+                50_098,
+                "127.0.0.1",
+                v4_port,
+                UPNP_DESCRIPTION,
+            ));
+            entries.push(FakeEntry::udp(
+                50_099,
+                "127.0.0.1",
+                29_099,
+                UPNP_DESCRIPTION,
+            ));
+        }
+
+        let m2 = tokio::time::timeout(LIMIT, map_with(silent, Some(ssdp), 40_002, unseen(), None))
+            .await
+            .unwrap()
+            .unwrap();
+        let port2 = m2.external().port();
+
+        {
+            let entries = table.lock().unwrap();
+            let ports: Vec<u16> = entries.iter().map(|e| e.external_port).collect();
+            assert!(
+                ports.contains(&port1),
+                "active mapping {port1} was deleted: {ports:?}"
+            );
+            assert!(
+                ports.contains(&50_097),
+                "dual-stack sibling process socket on {quic_port} was deleted: {ports:?}"
+            );
+            assert!(
+                ports.contains(&50_098),
+                "IPv4 sibling process socket on {v4_port} was deleted: {ports:?}"
+            );
+            assert!(
+                ports.contains(&port2),
+                "second mapping {port2} missing: {ports:?}"
+            );
+            assert!(
+                !ports.contains(&50_099),
+                "stale mapping 50099 stayed: {ports:?}"
+            );
+        }
+
+        drop(m1);
+        drop(m2);
+        drop(other_proc_quic);
+        drop(other_proc_v4);
+        released().await;
+        let remaining: Vec<u16> = table
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.external_port)
+            .collect();
+        assert_eq!(remaining, vec![50_097, 50_098]);
+
+        let (ssdp_min, _seen_min) = igd(Igd::NoListing).await;
+        let m_min = tokio::time::timeout(
+            LIMIT,
+            map_with(silent, Some(ssdp_min), 40_003, unseen(), None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(m_min.external().ip(), IpAddr::V4(PUBLIC));
+        drop(m_min);
+        released().await;
+    }
+
+    /// #463: when UPnP wins while a PCP mapping request is already in flight,
+    /// the delayed PCP mapping on another port is closed with lifetime 0 and
+    /// [`released`] waits for both copies of that release before runtime
+    /// shutdown; on the same port it waits in `later` until the UPnP mapping
+    /// is dropped.
+    #[test]
+    fn a_pcp_mapping_that_lost_to_upnp_is_closed_and_waited_for() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (pcp_seen_tx, pcp_seen_rx) = std::sync::mpsc::sync_channel(1);
+        let (reply_port_tx, reply_port_rx) = std::sync::mpsc::sync_channel::<u16>(1);
+        let gw = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let at = gw.local_addr().unwrap();
+        let mut reply_port_rx = Some(reply_port_rx);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1500];
+            loop {
+                let (n, from) = match gw.recv_from(&mut buf) {
+                    Ok(got) => got,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
+                let m = buf[..n].to_vec();
+                let _ = tx.send(m.clone());
+                if m[0] == 2
+                    && m.len() == 60
+                    && lifetime_of(&m) != 0
+                    && let Some(port_rx) = reply_port_rx.take()
+                {
+                    let req: [u8; 60] = m[..].try_into().unwrap();
+                    let _ = pcp_seen_tx.try_send(());
+                    let gw = Arc::clone(&gw);
+                    std::thread::spawn(move || {
+                        if let Ok(port) = port_rx.recv() {
+                            let r = answer::pcp(&req, 0, (PUBLIC.into(), port), LIFETIME);
+                            let _ = gw.send_to(&r, from);
+                        }
+                    });
+                }
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (ssdp, _igd_seen) = igd(Igd::Maps).await;
+            let m = start_at(at, Some(ssdp), 40_000).wait(LIMIT).await.unwrap();
+            pcp_seen_rx.recv_timeout(LIMIT).unwrap();
+            let other_port = if m.external().port() == OPENED {
+                OPENED.saturating_add(1)
+            } else {
+                OPENED
+            };
+            reply_port_tx.send(other_port).unwrap();
+            drop(m);
+            released().await;
+        });
+        rt.shutdown_background();
+
+        let mut all = Vec::new();
+        while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
+            all.push(m);
+        }
+        assert_eq!(
+            releases(&all, 2),
+            2,
+            "the losing PCP mapping was not closed and waited for before runtime shutdown"
+        );
+    }
+
+    /// #463: `start(Gateway::Off, ...)` spawns no Tokio task (works even with
+    /// no Tokio runtime active) and resolves to `None` immediately.
+    #[test]
+    fn start_without_gateway_spawns_no_task() {
+        let asking = start(Gateway::Off, 40_000);
+        assert!(matches!(
+            futures_util::FutureExt::now_or_never(asking.wait(LIMIT)),
+            Some(None)
+        ));
+    }
+
+    /// #463: when UPnP wins and the delayed PCP answer names the SAME external
+    /// port, nothing is closed while the UPnP mapping is in use, and both UPnP
+    /// and PCP release the port once the mapping is dropped.
+    #[tokio::test]
+    async fn a_shared_mapping_won_by_upnp_is_not_closed_for_the_loser() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let at = socket.local_addr().unwrap();
+        let (tx, mut seen_udp) = mpsc::unbounded_channel();
+        let (port_tx, port_rx) = oneshot::channel::<u16>();
+        let (replied_tx, replied_rx) = oneshot::channel::<()>();
+        let mut trigger = Some((port_rx, replied_tx));
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            loop {
+                let (n, from) = match socket.recv_from(&mut buf).await {
+                    Ok(got) => got,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
+                let m = buf[..n].to_vec();
+                let _ = tx.send(m.clone());
+                if m[0] == 2
+                    && m.len() == 60
+                    && lifetime_of(&m) != 0
+                    && let Some((rx, done)) = trigger.take()
+                {
+                    let req: [u8; 60] = m[..].try_into().unwrap();
+                    let socket = Arc::clone(&socket);
+                    tokio::spawn(async move {
+                        if let Ok(port) = rx.await {
+                            let r = answer::pcp(&req, 0, (PUBLIC.into(), port), LIFETIME);
+                            let _ = socket.send_to(&r, from).await;
+                            let _ = done.send(());
+                        }
+                    });
+                }
+            }
+        });
+
+        let (ssdp, mut seen_igd) = igd(Igd::Maps).await;
+        let m = start_at(at, Some(ssdp), 40_000).wait(LIMIT).await.unwrap();
+        let shared_port = m.external().port();
+        let _ = port_tx.send(shared_port);
+        tokio::time::timeout(LIMIT, replied_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // A window, not a condition: nothing may come while the mapping is used.
+        let mut all = seen_until(&mut seen_udp, Duration::from_millis(200)).await;
+        assert_eq!(
+            releases(&all, 2),
+            0,
+            "shared port was closed while UPnP mapping was still in use"
+        );
+
+        drop(m);
+        released().await;
+        let closed = seen_when(&mut seen_udp, &mut all, LIMIT, |a| releases(a, 2) >= 2).await;
+        assert!(closed, "shared mapping was not released over PCP on drop");
+        let mut igd_deleted = false;
+        while let Ok((action, _)) = seen_igd.try_recv() {
+            if action == "DeletePortMapping" {
+                igd_deleted = true;
+            }
+        }
+        assert!(
+            igd_deleted,
+            "shared mapping was not deleted over UPnP on drop"
+        );
+    }
+
+    /// #463: once UPnP wins, no further `PCP MAP`, `pmp_address`, or `NAT-PMP
+    /// MAP` retries are transmitted; a delayed `pmp_address` reply arriving
+    /// after UPnP won triggers zero `NAT-PMP MAP` requests; and an already
+    /// in-flight `NAT-PMP MAP` request still has its delayed mapping closed
+    /// with lifetime 0.
+    #[tokio::test]
+    async fn upnp_winner_stops_post_win_udp_retries_and_closes_nat_pmp_loser() {
+        // Case 1: delayed `pmp_address` reply after UPnP won sends zero
+        // `NAT-PMP MAP` packets and zero post-win PCP or `pmp_address` retries.
+        let sock1 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let at1 = sock1.local_addr().unwrap();
+        let (tx1, mut seen1) = mpsc::unbounded_channel();
+        let (addr_go_tx, addr_go_rx) = oneshot::channel::<()>();
+        let mut addr_go_rx = Some(addr_go_rx);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            loop {
+                let (n, from) = match sock1.recv_from(&mut buf).await {
+                    Ok(got) => got,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
+                let m = buf[..n].to_vec();
+                let _ = tx1.send(m.clone());
+                if m == [0, 0]
+                    && let Some(rx) = addr_go_rx.take()
+                {
+                    let sock1 = Arc::clone(&sock1);
+                    tokio::spawn(async move {
+                        if rx.await.is_ok() {
+                            let _ = sock1.send_to(&answer::pmp_address(0, PUBLIC), from).await;
+                        }
+                    });
+                }
+            }
+        });
+
+        let (ssdp1, _igd1) = igd(Igd::Maps).await;
+        let m1 = start_at(at1, Some(ssdp1), 40_000)
+            .wait(LIMIT)
+            .await
+            .unwrap();
+        // Fixed bounded window (unavoidable when checking packet absence;
+        // docs/surec.md): let any pre-win loopback datagram already in flight
+        // arrive before asserting that zero post-win packets follow.
+        let before_win = seen_until(&mut seen1, Duration::from_millis(30)).await;
+        assert!(
+            before_win.iter().filter(|m| m.as_slice() == [0, 0]).count() <= 1,
+            "at most one pre-win pmp_address expected: {before_win:?}"
+        );
+        let _ = addr_go_tx.send(());
+        // Fixed bounded window (unavoidable when proving absence;
+        // docs/surec.md): no condition fires when nothing is sent, so observe
+        // across two `RESEND` intervals for spurious retries or `NAT-PMP MAP`.
+        let after_win = seen_until(&mut seen1, RESEND.saturating_mul(2)).await;
+        assert!(
+            after_win.is_empty(),
+            "post-win UDP requests were transmitted after UPnP won: {after_win:?}"
+        );
+        drop(m1);
+        released().await;
+
+        // Case 2: `pmp_address` answered before `Igd::Slow` won, so one
+        // `NAT-PMP MAP` (12 bytes) is already in flight when UPnP wins; zero
+        // post-win `MAP` retries go out and the delayed `NAT-PMP` mapping is
+        // closed with lifetime 0.
+        let sock2 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let at2 = sock2.local_addr().unwrap();
+        let (tx2, mut seen2) = mpsc::unbounded_channel();
+        let (pmp_seen_tx, pmp_seen_rx) = oneshot::channel::<()>();
+        let (pmp_port_tx, pmp_port_rx) = oneshot::channel::<u16>();
+        let mut pmp_gate = Some((pmp_seen_tx, pmp_port_rx));
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            loop {
+                let (n, from) = match sock2.recv_from(&mut buf).await {
+                    Ok(got) => got,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
+                let m = buf[..n].to_vec();
+                let _ = tx2.send(m.clone());
+                if m == [0, 0] {
+                    let _ = sock2.send_to(&answer::pmp_address(0, PUBLIC), from).await;
+                } else if m[0] == 0
+                    && m.len() == 12
+                    && lifetime_of(&m) != 0
+                    && let Some((seen_tx, port_rx)) = pmp_gate.take()
+                {
+                    let internal = u16::from_be_bytes(m[4..6].try_into().unwrap());
+                    let _ = seen_tx.send(());
+                    let sock2 = Arc::clone(&sock2);
+                    tokio::spawn(async move {
+                        if let Ok(port) = port_rx.await {
+                            let r = answer::pmp_map(0, internal, port, LIFETIME);
+                            let _ = sock2.send_to(&r, from).await;
+                        }
+                    });
+                }
+            }
+        });
+
+        let (ssdp2, _igd2) = igd(Igd::Slow).await;
+        let m2 = start_at(at2, Some(ssdp2), 40_000)
+            .wait(LIMIT)
+            .await
+            .unwrap();
+        tokio::time::timeout(LIMIT, pmp_seen_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        // Drain already-queued pre-win packets without sleeping so the
+        // delayed NAT-PMP reply is sent immediately and keeps the full
+        // post-win `RESEND` receive window.
+        while seen2.try_recv().is_ok() {}
+        let other_port = if m2.external().port() == OPENED {
+            OPENED.saturating_add(1)
+        } else {
+            OPENED
+        };
+        let _ = pmp_port_tx.send(other_port);
+        drop(m2);
+        released().await;
+
+        let mut post = Vec::new();
+        let closed = seen_when(&mut seen2, &mut post, LIMIT, |a| releases(a, 0) >= 2).await;
+        assert!(closed, "in-flight NAT-PMP loser was not closed: {post:?}");
+        // Fixed bounded window (unavoidable when proving absence;
+        // docs/surec.md): observe one more `RESEND` interval after both
+        // releases to confirm no post-win `MAP` retry was sent.
+        post.extend(seen_until(&mut seen2, RESEND).await);
+        assert!(
+            post.iter()
+                .all(|m| m[0] == 0 && m.len() == 12 && lifetime_of(m) == 0),
+            "non-release UDP packet sent after UPnP won: {post:?}"
+        );
+    }
+
+    /// #767: when PCP or NAT-PMP wins after UPnP has already entered
+    /// `AddPortMapping`, `Loser::from_upnp` defers `DeletePortMapping` while
+    /// the winner holds the same external port, releases immediately on a
+    /// different port or refusal, and deletes on drop.
+    #[tokio::test]
+    async fn upnp_loser_defers_release_on_shared_port_and_releases_otherwise() {
+        // Case 1: UPnP loser maps the SAME external port as the winner ->
+        // deferred until `release_later` (winner drop).
+        let (ssdp1, mut seen1) = igd(Igd::Maps).await;
+        let (_stop_tx1, stop_rx1) = oneshot::channel::<()>();
+        let (state_tx1, _state_rx1) = watch::channel(Upnp::Searching);
+        let local1 = SocketAddr::from((Ipv4Addr::LOCALHOST, 40_001));
+        let handle1 = tokio::spawn(upnp(ssdp1, local1, stop_rx1, state_tx1, None));
+        let shared_port = tokio::time::timeout(LIMIT, async {
+            loop {
+                let (action, body) = seen1.recv().await.unwrap();
+                if action == "AddPortMapping" {
+                    break arg(&body, "NewExternalPort")
+                        .unwrap()
+                        .parse::<u16>()
+                        .unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let later1 = LaterSlot::default();
+        spawn_loser(Loser::from_upnp(handle1), Some(shared_port), &later1);
+        released().await;
+        let mut deleted_early = false;
+        while let Ok((action, _)) = seen1.try_recv() {
+            if action == "DeletePortMapping" {
+                deleted_early = true;
+            }
+        }
+        assert!(
+            !deleted_early,
+            "UPnP loser closed shared port {shared_port} while winner was active"
+        );
+
+        release_later(&later1);
+        released().await;
+        let deleted_on_drop = tokio::time::timeout(LIMIT, async {
+            while let Some((action, _)) = seen1.recv().await {
+                if action == "DeletePortMapping" {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(
+            deleted_on_drop,
+            "UPnP loser did not delete shared port after winner drop"
+        );
+
+        // Case 2: UDP refused (`kept = None`) -> UPnP loser releases immediately.
+        let (ssdp2, mut seen2) = igd(Igd::Maps).await;
+        let (_stop_tx2, stop_rx2) = oneshot::channel::<()>();
+        let (state_tx2, _state_rx2) = watch::channel(Upnp::Searching);
+        let local2 = SocketAddr::from((Ipv4Addr::LOCALHOST, 40_002));
+        let handle2 = tokio::spawn(upnp(ssdp2, local2, stop_rx2, state_tx2, None));
+        let later2 = LaterSlot::default();
+        spawn_loser(Loser::from_upnp(handle2), None, &later2);
+        released().await;
+        let deleted_on_refusal = tokio::time::timeout(LIMIT, async {
+            while let Some((action, _)) = seen2.recv().await {
+                if action == "DeletePortMapping" {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(
+            deleted_on_refusal,
+            "UPnP loser did not release immediately when winner was refused"
+        );
     }
 }

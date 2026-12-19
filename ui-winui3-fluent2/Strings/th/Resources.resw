@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>อีกฝ่ายออกไปก่อนการโอนจะเสร็จ</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>ลองบ่อยเกินไป รอสักครู่แล้วลองใหม่อีกครั้ง</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>เชื่อมต่อเซิร์ฟเวอร์ TotalDrop ไม่ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ตของคุณ</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>และอีก {count} รายการ</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>ไม่ได้รับอนุญาตให้ใช้กล้อง คุณยังพิมพ์หรือวางรหัสได้</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>ไม่มีกล้องที่ใช้งานได้ในอุปกรณ์นี้ โปรดพิมพ์หรือวางรหัสแทน</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>ขอรหัสจากผู้ส่ง</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>บันทึกไว้ที่ {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>สแกนคิวอาร์โค้ด</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>หันกล้องไปที่คิวอาร์โค้ดบนหน้าจอของผู้ส่ง</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>คุณปฏิเสธข้อความแล้ว</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>รับไฟล์</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>รับด้วย TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>ทำงานผ่านอินเทอร์เน็ต เมื่ออุปกรณ์เชื่อมต่อกันโดยตรงไม่ได้ การโอนที่เข้ารหัสจะผ่านเซิร์ฟเวอร์รีเลย์ ซึ่งอ่านข้อมูลนั้นไม่ได้</value>
@@ -489,7 +513,7 @@
     <value>ความเป็นส่วนตัว</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>เซิร์ฟเวอร์นัดพบ เซิร์ฟเวอร์รีเลย์ และเซิร์ฟเวอร์ STUN ของ Cloudflare จะเห็นที่อยู่ IP ของคุณ และอุปกรณ์อีกเครื่องก็เห็นด้วยเมื่อเชื่อมต่อโดยตรง (เว้นแต่จะเปิดโหมดความเป็นส่วนตัว) ไม่มีฝ่ายใดเห็นชื่อไฟล์ เนื้อหา หรือคีย์ และเซิร์ฟเวอร์ของเราไม่เก็บบันทึก ไฟล์จะส่งระหว่างอุปกรณ์โดยตรงเมื่อทำได้ ไม่เช่นนั้นจะผ่านเซิร์ฟเวอร์รีเลย์ ไม่ว่าทางใดก็เข้ารหัสตั้งแต่ต้นทางถึงปลายทาง</value>
+    <value>เซิร์ฟเวอร์นัดพบ เซิร์ฟเวอร์รีเลย์ และเซิร์ฟเวอร์ STUN ของ Cloudflare จะเห็นที่อยู่ IP ของคุณ และอุปกรณ์อีกเครื่องก็เห็นด้วยเมื่อเชื่อมต่อโดยตรง (เว้นแต่จะเปิดโหมดความเป็นส่วนตัว) ไม่มีฝ่ายใดเห็นชื่อไฟล์ เนื้อหา หรือคีย์ เซิร์ฟเวอร์ของเราไม่เก็บบันทึกของตัวเอง แต่ Cloudflare ซึ่งดำเนินการเซิร์ฟเวอร์เหล่านั้นเก็บตัวอย่างคำขอพร้อมที่อยู่ IP ไว้อย่างน้อย 31 วัน ไฟล์จะส่งระหว่างอุปกรณ์โดยตรงเมื่อทำได้ ไม่เช่นนั้นจะผ่านเซิร์ฟเวอร์รีเลย์ ไม่ว่าทางใดก็เข้ารหัสตั้งแต่ต้นทางถึงปลายทาง</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>บันทึก</value>

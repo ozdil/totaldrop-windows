@@ -15,10 +15,9 @@ use crate::{Error, Purpose, derive_key};
 /// the same bound as the stream framing (spec section 2).
 pub const MAX_MESSAGE: usize = (1 << 20) + 1024;
 
-fn cipher(mut key: [u8; 32]) -> ChaCha20Poly1305 {
-    let c = ChaCha20Poly1305::new(&Key::from(key));
-    key.zeroize();
-    c
+fn cipher(key: &[u8; 32]) -> ChaCha20Poly1305 {
+    let k: &Key = key.into();
+    ChaCha20Poly1305::new(k)
 }
 
 /// Encrypts mailbox messages under `K_mailbox = derive_key("totaldrop TD0
@@ -59,8 +58,11 @@ impl MailboxCipher {
             Role::Initiator => (0x00, 0x01),
             Role::Responder => (0x01, 0x00),
         };
+        let mut key = derive_key(Purpose::Mailbox, isk.as_bytes());
+        let aead = cipher(&key);
+        key.zeroize();
         Self {
-            aead: cipher(derive_key(Purpose::Mailbox, isk.as_bytes())),
+            aead,
             send_dir,
             recv_dir,
             send_ctr: 0,
@@ -216,7 +218,7 @@ impl Opener {
 
 /// Build both halves of a session from the hybrid session keys.
 /// `initiator` is true on the side that started the Noise handshake.
-pub fn session(k_i2r: [u8; 32], k_r2i: [u8; 32], initiator: bool) -> (Sealer, Opener) {
+pub fn session(k_i2r: &[u8; 32], k_r2i: &[u8; 32], initiator: bool) -> (Sealer, Opener) {
     let (send, recv) = if initiator {
         (k_i2r, k_r2i)
     } else {
@@ -266,13 +268,17 @@ mod tests {
         let mut s = MailboxCipher::new(&ia, Role::Initiator);
         let mut r = MailboxCipher::new(&ib, Role::Responder);
         let ct = s.seal("confirm", b"x").unwrap();
-        assert!(r.open("hints", &ct).is_err());
+        assert_eq!(r.open("hints", &ct), Err(Error::Inauthentic));
         let mut r2 = MailboxCipher::new(&ib, Role::Responder);
         assert!(r2.open("confirm", &ct).is_ok());
-        assert!(r2.open("confirm", &ct).is_err(), "replay must fail");
+        assert_eq!(
+            r2.open("confirm", &ct),
+            Err(Error::Inauthentic),
+            "replay must fail"
+        );
         // A message reflected back to its own author must fail.
         let mut s2 = MailboxCipher::new(&ia, Role::Initiator);
-        assert!(s2.open("confirm", &ct).is_err());
+        assert_eq!(s2.open("confirm", &ct), Err(Error::Inauthentic));
         drop(r);
     }
 
@@ -280,18 +286,18 @@ mod tests {
     fn session_round_trip_and_tamper() {
         let (i2r, r2i) = session_keys(&[1u8; 64], &[2u8; 32]);
         assert_ne!(i2r, r2i);
-        let (mut a_out, mut a_in) = session(i2r, r2i, true);
-        let (mut b_out, mut b_in) = session(i2r, r2i, false);
+        let (mut a_out, mut a_in) = session(&i2r, &r2i, true);
+        let (mut b_out, mut b_in) = session(&i2r, &r2i, false);
         let ct = a_out.seal(b"hello").unwrap();
         assert_eq!(b_in.open(&ct).unwrap(), b"hello");
         let mut bad = a_out.seal(b"again").unwrap();
         bad[0] ^= 1;
-        assert!(b_in.open(&bad).is_err());
+        assert_eq!(b_in.open(&bad), Err(Error::Inauthentic));
         let ct = b_out.seal(b"back").unwrap();
         assert_eq!(a_in.open(&ct).unwrap(), b"back");
         // A message cannot be reflected back to its author.
         let ct = a_out.seal(b"mirror").unwrap();
-        assert!(a_in.open(&ct).is_err());
+        assert_eq!(a_in.open(&ct), Err(Error::Inauthentic));
     }
 
     #[test]

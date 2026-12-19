@@ -28,7 +28,7 @@ use windows_sys::Win32::Globalization::{
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION,
@@ -1109,7 +1109,7 @@ fn query_token_info_aligned(token: HANDLE, class: i32) -> Option<Vec<u64>> {
 }
 
 /// Verifies that the connected Named Pipe kernel object is owned by the
-/// current user's token SID (`TokenUser` or `TokenOwner`), defeating local
+/// current user's token SID (`TokenUser`), defeating local
 /// multi-user pipe squatting in `\Device\NamedPipe\`.
 fn verify_pipe_server_owner(pipe_handle: HANDLE) -> bool {
     let mut owner_sid: PSID = ptr::null_mut();
@@ -1148,17 +1148,6 @@ fn verify_pipe_server_owner(pipe_handle: HANDLE) -> bool {
         let user_sid = unsafe { (*user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
         // SAFETY: Both `owner_sid` and `user_sid` are valid SID pointers backed by live buffers.
         if !user_sid.is_null() && unsafe { EqualSid(owner_sid, user_sid) } != 0 {
-            return true;
-        }
-    }
-
-    if let Some(owner_buf) = query_token_info_aligned(token, TokenOwner)
-        && owner_buf.len().saturating_mul(8) >= size_of::<TOKEN_OWNER>()
-    {
-        // SAFETY: `owner_buf` is 8-byte aligned and initialized by `GetTokenInformation(TokenOwner)`.
-        let token_owner_sid = unsafe { (*owner_buf.as_ptr().cast::<TOKEN_OWNER>()).Owner };
-        // SAFETY: Both `owner_sid` and `token_owner_sid` are valid SID pointers backed by live buffers.
-        if !token_owner_sid.is_null() && unsafe { EqualSid(owner_sid, token_owner_sid) } != 0 {
             return true;
         }
     }

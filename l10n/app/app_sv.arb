@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Koden används inte: den skrevs fel, har gått ut eller har redan använts. Be avsändaren om en ny.",
   "errorCodeExpired": "Koden gick ut innan någon använde den. Skicka igen för att få en ny kod.",
   "errorBadServer": "Serveradressen är inte giltig. Den måste börja med wss://.",
+  "errorRateLimited": "För många försök tätt inpå varandra; vänta ett ögonblick och försök igen.",
   "errorConnect": "Kunde inte ansluta till den andra enheten. Kontrollera att båda enheterna är online och försök igen.",
   "errorInvalidOffer": "Erbjudandet bröt mot en säkerhetsregel och avvisades.",
   "errorStorage": "En fil kunde inte läsas eller sparas.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Om",
   "settingsAboutBody": "TotalDrop är gratis och öppen källkod, finansierat av donationer. Licens: GPL-3.0-or-later.",
   "settingsPrivacy": "Integritet",
-  "settingsPrivacyBody": "Mötesservern, reläservern och Cloudflares STUN-server ser din IP-adress, och det gör även den andra enheten när ni ansluter direkt (om inte integritetsläget är på). Ingen av dem ser filnamn, innehåll eller nycklar, och våra servrar sparar inga loggar. Filerna går direkt mellan enheterna när det går, annars via reläservern; de är end-to-end-krypterade i båda fallen.",
+  "settingsPrivacyBody": "Mötesservern, reläservern och Cloudflares STUN-server ser din IP-adress, och det gör även den andra enheten när ni ansluter direkt (om inte integritetsläget är på). Ingen av dem ser filnamn, innehåll eller nycklar. Våra servrar sparar inga egna loggar, men Cloudflare, som driver dem, sparar ett urval av förfrågningarna med IP-adresser i minst 31 dagar. Filerna går direkt mellan enheterna när det går, annars via reläservern; de är end-to-end-krypterade i båda fallen.",
   "privacyMode": "Dölj min adress för den andra enheten",
   "privacyModeHint": "Integritetsläge: allt går via reläservern, så den andra enheten får aldrig veta din IP-adress. Långsammare, och den andra enheten måste använda samma reläserver (standardservern gör det).",
   "privacyModeConfirmTitle": "Slå på integritetsläget?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Öppna Autostart",
   "setupBackgroundSkip": "Inte nu",
   "settingsBackground": "Överföringar i bakgrunden",
-  "settingsBackgroundOpen": "Batteriinställningar"
+  "settingsBackgroundOpen": "Batteriinställningar",
+  "receiveScanQr": "Skanna QR-kod",
+  "receiveScanQrHint": "Rikta kameran mot QR-koden på avsändarens skärm.",
+  "receiveCameraDenied": "Kameraåtkomst tilläts inte. Du kan fortfarande skriva eller klistra in koden.",
+  "receiveCameraUnavailable": "Ingen kamera är tillgänglig på den här enheten. Skriv eller klistra in koden i stället.",
+  "receiveWith": "Ta emot med TotalDrop"
 }

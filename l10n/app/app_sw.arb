@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Msimbo huo hautumiki: ulikosewa kuandikwa, umeisha muda au tayari umetumika. Mwombe mtumaji msimbo mpya.",
   "errorCodeExpired": "Msimbo uliisha muda kabla ya mtu yeyote kuutumia. Tuma tena ili upate msimbo mpya.",
   "errorBadServer": "Anwani ya seva si sahihi. Lazima ianze na wss://.",
+  "errorRateLimited": "Umejaribu mara nyingi mno kwa haraka; subiri kidogo kisha ujaribu tena.",
   "errorConnect": "Imeshindwa kuunganisha na kifaa kingine. Hakikisha vifaa vyote viwili viko mtandaoni kisha ujaribu tena.",
   "errorInvalidOffer": "Ofa ilivunja kanuni ya usalama, kwa hiyo imekataliwa.",
   "errorStorage": "Faili moja haikuweza kusomwa au kuhifadhiwa.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Kuhusu",
   "settingsAboutBody": "TotalDrop ni bure na ya chanzo huria, inayofadhiliwa kwa michango. Leseni GPL-3.0-or-later.",
   "settingsPrivacy": "Faragha",
-  "settingsPrivacyBody": "Seva ya kukutanisha, seva ya kati na seva ya STUN ya Cloudflare huona anwani yako ya IP, na kifaa kingine pia huiona mnapounganishwa moja kwa moja (isipokuwa hali ya faragha imewashwa). Hakuna kati yao anayeona majina ya faili, maudhui au funguo, na seva zetu hazihifadhi kumbukumbu. Faili husafiri moja kwa moja kati ya vifaa inapowezekana, vinginevyo kupitia seva ya kati; kwa njia zote mbili zimesimbwa fiche kutoka mwanzo hadi mwisho.",
+  "settingsPrivacyBody": "Seva ya kukutanisha, seva ya kati na seva ya STUN ya Cloudflare huona anwani yako ya IP, na kifaa kingine pia huiona mnapounganishwa moja kwa moja (isipokuwa hali ya faragha imewashwa). Hakuna kati yao anayeona majina ya faili, maudhui au funguo. Seva zetu hazihifadhi kumbukumbu zao zenyewe, lakini Cloudflare, inayoziendesha, huhifadhi sampuli ya maombi pamoja na anwani za IP kwa angalau siku 31. Faili husafiri moja kwa moja kati ya vifaa inapowezekana, vinginevyo kupitia seva ya kati; kwa njia zote mbili zimesimbwa fiche kutoka mwanzo hadi mwisho.",
   "privacyMode": "Ficha anwani yangu kwa kifaa kingine",
   "privacyModeHint": "Hali ya faragha: kila kitu hupita kupitia seva ya kati, kwa hiyo kifaa kingine hakijui kamwe anwani yako ya IP. Ni polepole zaidi, na kifaa kingine lazima kitumie seva ya kati ile ile (ile ya chaguomsingi inafaa).",
   "privacyModeConfirmTitle": "Washa hali ya faragha?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Fungua Kuanza kiotomatiki",
   "setupBackgroundSkip": "Si sasa",
   "settingsBackground": "Uhamisho chinichini",
-  "settingsBackgroundOpen": "Mipangilio ya betri"
+  "settingsBackgroundOpen": "Mipangilio ya betri",
+  "receiveScanQr": "Changanua msimbo wa QR",
+  "receiveScanQrHint": "Elekeza kamera kwenye msimbo wa QR kwenye skrini ya mtumaji.",
+  "receiveCameraDenied": "Ruhusa ya kamera haikutolewa. Bado unaweza kuandika au kubandika msimbo.",
+  "receiveCameraUnavailable": "Hakuna kamera inayopatikana kwenye kifaa hiki. Andika au bandika msimbo badala yake.",
+  "receiveWith": "Pokea kwa TotalDrop"
 }

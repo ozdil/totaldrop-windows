@@ -16,7 +16,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-CORE_VERSION = "0.2.0-beta.5"
+CORE_VERSION = "0.2.0-beta.6"
 APP_VERSION = "0.1.0-beta.1"
 MSIX_VERSION = "0.1.1.0"
 CANONICAL_CLSID = "8F6E3D72-4B9A-4E1C-9D3A-7C2F5A81E4B0"

@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Esse código não está em uso: foi digitado errado, expirou ou já foi usado. Peça um novo a quem está enviando.",
   "errorCodeExpired": "O código expirou antes que alguém o usasse. Envie de novo para receber um código novo.",
   "errorBadServer": "O endereço do servidor não é válido. Ele precisa começar com wss://.",
+  "errorRateLimited": "Muitas tentativas seguidas; aguarde um instante e tente novamente.",
   "errorConnect": "Não foi possível conectar ao outro dispositivo. Verifique se os dois dispositivos estão on-line e tente de novo.",
   "errorInvalidOffer": "A oferta violou uma regra de segurança e por isso foi recusada.",
   "errorStorage": "Não foi possível ler ou salvar um arquivo.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Sobre",
   "settingsAboutBody": "O TotalDrop é gratuito e de código aberto, mantido por doações. Licença GPL-3.0-or-later.",
   "settingsPrivacy": "Privacidade",
-  "settingsPrivacyBody": "O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem seu endereço IP, e o outro dispositivo também vê quando vocês se conectam diretamente (a menos que o modo de privacidade esteja ativado). Nenhum deles vê nomes de arquivos, conteúdos ou chaves, e nossos servidores não guardam registros. Os arquivos vão diretamente entre os dispositivos quando possível; caso contrário, passam pelo servidor de retransmissão. Nos dois casos, têm criptografia de ponta a ponta.",
+  "settingsPrivacyBody": "O servidor de encontro, o servidor de retransmissão e o servidor STUN da Cloudflare veem seu endereço IP, e o outro dispositivo também vê quando vocês se conectam diretamente (a menos que o modo de privacidade esteja ativado). Nenhum deles vê nomes de arquivos, conteúdos ou chaves. Nossos servidores não guardam registros próprios, mas a Cloudflare, que os opera, guarda uma amostra das solicitações com endereços IP por pelo menos 31 dias. Os arquivos vão diretamente entre os dispositivos quando possível; caso contrário, passam pelo servidor de retransmissão. Nos dois casos, têm criptografia de ponta a ponta.",
   "privacyMode": "Ocultar meu endereço do outro dispositivo",
   "privacyModeHint": "Modo de privacidade: tudo passa pelo servidor de retransmissão, então o outro dispositivo nunca descobre seu endereço IP. É mais lento, e o outro dispositivo precisa usar o mesmo servidor de retransmissão (o padrão usa).",
   "privacyModeConfirmTitle": "Ativar o modo de privacidade?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Abrir Início automático",
   "setupBackgroundSkip": "Agora não",
   "settingsBackground": "Transferências em segundo plano",
-  "settingsBackgroundOpen": "Configurações de bateria"
+  "settingsBackgroundOpen": "Configurações de bateria",
+  "receiveScanQr": "Ler código QR",
+  "receiveScanQrHint": "Aponte a câmera para o código QR na tela do remetente.",
+  "receiveCameraDenied": "O acesso à câmera não foi permitido. Você ainda pode digitar ou colar o código.",
+  "receiveCameraUnavailable": "Nenhuma câmera está disponível neste dispositivo. Digite ou cole o código.",
+  "receiveWith": "Receber com o TotalDrop"
 }

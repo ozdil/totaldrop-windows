@@ -42,7 +42,7 @@ use crate::sessions::FfiNetworkConfig;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Version of the synced pure-Rust TotalDrop core workspace crates.
-pub const CORE_VERSION: &str = "0.2.0-beta.5";
+pub const CORE_VERSION: &str = "0.2.0-beta.6";
 
 /// Four-part Windows MSIX / PE package version (`Revision == 0`).
 pub const MSIX_VERSION: &str = "0.1.1.0";
@@ -390,14 +390,15 @@ fn parse_lang_tags(raw: &str) -> Vec<String> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    if trimmed.starts_with('[')
-        && let Ok(parsed) = parse_bounded_string_array(trimmed, MAX_LANG_TAGS)
-    {
-        return parsed
-            .into_iter()
-            .map(|tag| sanitize_ui_metadata(&tag))
-            .filter(|tag| !tag.is_empty())
-            .collect();
+    if trimmed.starts_with('[') {
+        return match parse_bounded_string_array(trimmed, MAX_LANG_TAGS) {
+            Ok(parsed) => parsed
+                .into_iter()
+                .map(|tag| sanitize_ui_metadata(&tag))
+                .filter(|tag| !tag.is_empty())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
     }
     trimmed
         .split([',', ';'])
@@ -1714,6 +1715,17 @@ mod tests {
             parse_lang_tags("\x1b\u{202E}tr-TR\x07, \u{2066}en-US\u{2069}"),
             vec!["tr-TR", "en-US"]
         );
+        // Malformed or oversized JSON arrays must fail closed instead of falling back to CSV split.
+        assert!(parse_lang_tags(r#"["en-US""#).is_empty());
+        assert!(parse_lang_tags(r#"["en-US", 42]"#).is_empty());
+        let too_many = format!(
+            "[{}]",
+            (0..=MAX_LANG_TAGS)
+                .map(|_| "\"en-US\"")
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(parse_lang_tags(&too_many).is_empty());
     }
 
     #[test]

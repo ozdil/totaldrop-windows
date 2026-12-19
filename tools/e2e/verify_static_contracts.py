@@ -1658,11 +1658,11 @@ def check_versions_quad_and_clsid(root: Path) -> None:
         raise ValueError(f"MSIX version mismatch across manifests/scripts/FFI: {versions_found}")
     _unified_msix_ver = next(iter(unique_msix_versions))
 
-    # Core crate version isolation (0.2.0-beta.5) vs Windows FFI app SemVer (0.1.0-beta.1)
+    # Core crate version isolation (0.2.0-beta.6) vs Windows FFI app SemVer (0.1.0-beta.1)
     root_toml = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     ws_ver = root_toml.get("workspace", {}).get("package", {}).get("version")
-    if ws_ver != "0.2.0-beta.5":
-        raise ValueError(f"workspace core version {ws_ver!r} != '0.2.0-beta.5'")
+    if ws_ver != "0.2.0-beta.6":
+        raise ValueError(f"workspace core version {ws_ver!r} != '0.2.0-beta.6'")
     for crate in FORBID_UNSAFE_CRATES:
         ct = tomllib.loads((root / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8"))
         if ct.get("package", {}).get("version", {}).get("workspace") is not True:
@@ -3479,7 +3479,7 @@ def run_test_suite(root: Path, milestone: str) -> dict[str, dict[str, Any]]:
         p = _run_check_versions(root)
         if p.returncode != 0:
             raise AssertionError(p.stderr)
-        return "core crates isolated at 0.2.0-beta.5 vs Windows app 0.1.0-beta.1"
+        return "core crates isolated at 0.2.0-beta.6 vs Windows app 0.1.0-beta.1"
 
     def t1_f07_04() -> str:
         check_versions_quad_and_clsid(root)

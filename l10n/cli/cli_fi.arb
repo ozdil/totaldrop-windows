@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Koodi ei ole käytössä: se kirjoitettiin väärin, on vanhentunut tai on jo käytetty. Pyydä lähettäjältä uusi.",
   "cliErrCodeExpired": "Koodi vanheni ennen kuin kukaan käytti sitä. Lähetä uudelleen saadaksesi uuden koodin.",
   "cliErrBadServer": "Palvelimen osoite ei ole kelvollinen. Sen on alettava wss://.",
+  "cliErrRateLimited": "Liian monta yritystä peräkkäin; odota hetki ja yritä uudelleen.",
   "cliErrServer": "TotalDrop-palvelimeen ei saatu yhteyttä. Tarkista internetyhteys.",
   "cliErrConnect": "Toiseen laitteeseen ei saatu yhteyttä. Varmista, että molemmat laitteet ovat verkossa, ja yritä uudelleen.",
   "cliErrInvalidOffer": "Tarjous rikkoi turvasääntöä, joten se hylättiin.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "Teksti on pidempi kuin {size}. Lähetä se tiedostona.",
   "cliDashAlone": "- lukee tekstin vakiosyötteestä, eikä sitä voi yhdistää tiedostoihin. Kirjoita ./- tiedostolle, jonka nimi on -.",
   "cliTypeText": "Kirjoita teksti ja paina sitten uudella rivillä Ctrl-D.",
-  "cliTypeTextWindows": "Kirjoita teksti ja paina sitten uudella rivillä Ctrl-Z ja Enter."
+  "cliTypeTextWindows": "Kirjoita teksti ja paina sitten uudella rivillä Ctrl-Z ja Enter.",
+  "cliHelpRelayDirectory": "Polku allekirjoitettuun CBOR-muotoiseen yhteisön välityspalvelinhakemistoon (oletuksena pois käytöstä).",
+  "cliHelpRelayDirectoryKey": "Luotettu 32 tavun julkinen Ed25519-avain heksamuodossa (64 merkkiä; toistettavissa avainten vaihtoa varten).",
+  "cliHelpCommunityRelay": "Valitse välityspalvelimen tunnus nimenomaisesti vahvistetusta yhteisöhakemistosta.",
+  "cliHelpRelayDirectoryMinSequence": "Pienin hyväksytty hakemiston järjestysnumero vanhaan versioon palauttamisen estämiseksi (oletus: 0)."
 }

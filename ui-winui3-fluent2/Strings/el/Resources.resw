@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>Η άλλη πλευρά αποχώρησε πριν ολοκληρωθεί η μεταφορά.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Πάρα πολλές προσπάθειες σε σύντομο χρόνο· περιμένετε λίγο και δοκιμάστε ξανά.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Δεν ήταν δυνατή η σύνδεση με τον διακομιστή του TotalDrop. Ελέγξτε τη σύνδεσή σας στο διαδίκτυο.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>και {count} ακόμη</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>Δεν επιτράπηκε η πρόσβαση στην κάμερα. Μπορείτε ακόμη να πληκτρολογήσετε ή να επικολλήσετε τον κωδικό.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Δεν υπάρχει διαθέσιμη κάμερα σε αυτήν τη συσκευή. Πληκτρολογήστε ή επικολλήστε τον κωδικό.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Ζητήστε τον κωδικό από τον αποστολέα.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Αποθήκευση σε {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Σάρωση κωδικού QR</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Στρέψτε την κάμερα στον κωδικό QR στην οθόνη του αποστολέα.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Απορρίψατε το κείμενο.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Λήψη αρχείων</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Λήψη με το TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Λειτουργεί μέσω διαδικτύου. Όταν οι συσκευές δεν μπορούν να συνδεθούν απευθείας, η κρυπτογραφημένη μεταφορά περνά από τον διακομιστή αναμετάδοσης, που δεν μπορεί να τη διαβάσει.</value>
@@ -489,7 +513,7 @@
     <value>Απόρρητο</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Ο διακομιστής συνάντησης, ο διακομιστής αναμετάδοσης και ο διακομιστής STUN της Cloudflare βλέπουν τη διεύθυνση IP σας, όπως και η άλλη συσκευή όταν συνδέεστε απευθείας (εκτός αν η λειτουργία απορρήτου είναι ενεργή). Κανένας τους δεν βλέπει ονόματα αρχείων, περιεχόμενο ή κλειδιά, και οι διακομιστές μας δεν κρατούν αρχεία καταγραφής. Τα αρχεία πηγαίνουν απευθείας μεταξύ των συσκευών όταν είναι δυνατό, αλλιώς μέσω του διακομιστή αναμετάδοσης· σε κάθε περίπτωση είναι κρυπτογραφημένα από άκρο σε άκρο.</value>
+    <value>Ο διακομιστής συνάντησης, ο διακομιστής αναμετάδοσης και ο διακομιστής STUN της Cloudflare βλέπουν τη διεύθυνση IP σας, όπως και η άλλη συσκευή όταν συνδέεστε απευθείας (εκτός αν η λειτουργία απορρήτου είναι ενεργή). Κανένας τους δεν βλέπει ονόματα αρχείων, περιεχόμενο ή κλειδιά. Οι διακομιστές μας δεν κρατούν δικά τους αρχεία καταγραφής, αλλά η Cloudflare, που τους λειτουργεί, κρατά ένα δείγμα των αιτημάτων με διευθύνσεις IP για τουλάχιστον 31 ημέρες. Τα αρχεία πηγαίνουν απευθείας μεταξύ των συσκευών όταν είναι δυνατό, αλλιώς μέσω του διακομιστή αναμετάδοσης· σε κάθε περίπτωση είναι κρυπτογραφημένα από άκρο σε άκρο.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Αποθήκευση</value>

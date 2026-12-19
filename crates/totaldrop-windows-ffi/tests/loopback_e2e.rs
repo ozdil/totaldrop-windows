@@ -651,7 +651,7 @@ async fn run_fault_sender(
     let signature = keys.sign(&manifest.signed_bytes());
     let offer = Control::Offer {
         manifest,
-        content_key: *ck.as_bytes(),
+        content_key: (*ck.as_bytes()).into(),
         signature,
         progress: true,
         text: true,

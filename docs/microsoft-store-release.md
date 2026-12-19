@@ -19,7 +19,7 @@ Companion governance and certification documents:
    - Microsoft Store enforces an irreversible format lock-in: once a product publishes a standalone `.msix`, it cannot cleanly migrate existing installations to a `.msixbundle` (and vice versa). Always ship `.msixbundle` inside `.msixupload` from Flight #1.
    - Never pack bare `.msix` packages at the root of `.msixupload` and never include signing keys/certificates (`.pfx`, `.p12`, `.cer`, `.snk`, `.key`, `.pem`, `.pvk`, `.pepk`, `.jks`, `.keystore`) or raw `.pdb`/`.resw` files inside `.msix` or `.msixbundle`.
 3. **Store MSIX version projection (`Major >= 1`, `Revision == 0`):**
-   - Local development and CI test builds use MSIX version `0.1.1.0` (`Major == 0`) alongside application SemVer `0.1.0-beta.1` and core crate SemVer `0.2.0-beta.5`.
+   - Local development and CI test builds use MSIX version `0.1.1.0` (`Major == 0`) alongside application SemVer `0.1.0-beta.1` and core crate SemVer `0.2.0-beta.6`.
    - Microsoft Store strictly rejects `Major == 0` and reserves the 4th component (`Revision`) for Store re-signing (`Revision` MUST be `0`).
    - Store builds MUST use a monotonically increasing 4-part uint16 quad `Major.Minor.Build.0` where `1 <= Major <= 65535`, `0 <= Minor,Build <= 65535`, and `Revision == 0` (for example `1.0.1.0`, `1.0.2.0`, `1.1.0.0`).
    - The unsigned-package OID `2.25.311729368913984317654407730594956997722` is unconditionally forbidden in all manifests, scripts, and Store packages.

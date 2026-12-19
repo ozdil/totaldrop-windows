@@ -539,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 4. Assets & Kose geometry oracle (M1 T1 & T2)
     if "M1" in active_ms and (active_tiers & {"1", "2"}):
-        _run_python_verifier("tools/e2e/verify_assets_kose.py", ["--run-tests"], raw_results)
+        _run_python_verifier("tools/e2e/verify_assets_mark.py", ["--run-tests"], raw_results)
 
     # 5. OPC / MSIX / Bundle / Upload oracle (M1 & M4 T1 & T2)
     if ("M1" in active_ms or "M4" in active_ms) and (active_tiers & {"1", "2"}):

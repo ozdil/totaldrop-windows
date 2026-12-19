@@ -79,7 +79,7 @@ fn coalesced_and_single_byte_streaming_ipc_decoder_routes_multi_envelope_burst()
 
     // 2. 1-byte-at-a-time streaming through WinUiWindowRouter on session 7.
     let localizer = WindowsLocalizer::new(["en-US"], Some("en-US"));
-    let mut router = WinUiWindowRouter::new(7, localizer, "0.2.0-beta.5", true);
+    let mut router = WinUiWindowRouter::new(7, localizer, "0.2.0-beta.6", true);
     assert_eq!(router.session_id(), 7);
     assert_eq!(
         router.pipe_path(),
@@ -319,7 +319,7 @@ fn busy_window_collision_protection_across_en_us_tr_tr_and_rtl_ar_eg() -> TestRe
             );
         }
 
-        let mut router = WinUiWindowRouter::new(1, localizer, "0.2.0-beta.5", true);
+        let mut router = WinUiWindowRouter::new(1, localizer, "0.2.0-beta.6", true);
 
         for state in &busy_states {
             let _ = router.set_activity(state.clone());
@@ -396,7 +396,7 @@ fn busy_window_collision_protection_across_en_us_tr_tr_and_rtl_ar_eg() -> TestRe
 fn ndjson_bridge_snapshots_regional_483_progress_and_kose_mark_animation_gating() -> TestResult {
     // English UI language paired with Turkish regional format (`tr-TR`, #483).
     let localizer = WindowsLocalizer::new(["en-US"], Some("tr-TR"));
-    let mut router = WinUiWindowRouter::new(3, localizer, "0.2.0-beta.5", true);
+    let mut router = WinUiWindowRouter::new(3, localizer, "0.2.0-beta.6", true);
 
     // Startup queued UiBundleReady + MarkAnimationState(animate: false).
     assert_eq!(router.pending_message_count(), 2);

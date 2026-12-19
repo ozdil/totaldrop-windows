@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>L'altra parte se n'è andata prima della fine del trasferimento.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Troppi tentativi ravvicinati; attendi un momento e riprova.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Impossibile raggiungere il server di TotalDrop. Controlla la connessione a internet.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>e altri {count}</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>L'accesso alla fotocamera non è stato consentito. Puoi comunque digitare o incollare il codice.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Nessuna fotocamera disponibile su questo dispositivo. Digita o incolla il codice.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Chiedi il codice a chi invia.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Salvato in {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Scansiona codice QR</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Inquadra il codice QR sullo schermo del mittente.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Hai rifiutato il testo.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Ricevi file</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Ricevi con TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Funziona via internet. Quando i dispositivi non riescono a raggiungersi direttamente, il trasferimento crittografato passa dal server di inoltro, che non può leggerlo.</value>
@@ -489,7 +513,7 @@
     <value>Privacy</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Il server di incontro, il server di inoltro e il server STUN di Cloudflare vedono il tuo indirizzo IP, e così anche l'altro dispositivo quando vi connettete direttamente (a meno che la modalità privacy sia attiva). Nessuno di loro vede i nomi dei file, i contenuti o le chiavi, e i nostri server non conservano log. I file passano direttamente tra i dispositivi quando possibile, altrimenti tramite il server di inoltro; in entrambi i casi sono crittografati end-to-end.</value>
+    <value>Il server di incontro, il server di inoltro e il server STUN di Cloudflare vedono il tuo indirizzo IP, e così anche l'altro dispositivo quando vi connettete direttamente (a meno che la modalità privacy sia attiva). Nessuno di loro vede i nomi dei file, i contenuti o le chiavi. I nostri server non conservano log propri, ma Cloudflare, che li gestisce, conserva un campione delle richieste con gli indirizzi IP per almeno 31 giorni. I file passano direttamente tra i dispositivi quando possibile, altrimenti tramite il server di inoltro; in entrambi i casi sono crittografati end-to-end.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Salva</value>

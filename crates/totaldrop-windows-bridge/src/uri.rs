@@ -436,13 +436,20 @@ mod tests {
             ValidatedCode::from_activation_uri("TOTALDROP://r/not-valid"),
             Err(UriValidationError::InvalidActivationLink)
         );
-        // Untrusted host or wrong case path `/R#` remains rejected.
+        // Untrusted host or wrong path `/x#` remains rejected.
+        // Note: `totaldrop-proto` 0.2.0-beta.6 matches `/r#` ASCII case-insensitively.
         assert_eq!(
             ValidatedCode::from_activation_uri("HTTPS://EVIL.EXAMPLE/r#7-harbor-rocket"),
             Err(UriValidationError::InvalidActivationLink)
         );
         assert_eq!(
-            ValidatedCode::from_activation_uri("HTTPS://TOTALDROP.APP/R#7-harbor-rocket"),
+            ValidatedCode::from_activation_uri("HTTPS://TOTALDROP.APP/R#7-harbor-rocket")
+                .as_ref()
+                .map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+        assert_eq!(
+            ValidatedCode::from_activation_uri("HTTPS://TOTALDROP.APP/x#7-harbor-rocket"),
             Err(UriValidationError::InvalidActivationLink)
         );
 

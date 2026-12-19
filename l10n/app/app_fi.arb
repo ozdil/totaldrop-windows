@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Koodi ei ole käytössä: se kirjoitettiin väärin, on vanhentunut tai on jo käytetty. Pyydä lähettäjältä uusi.",
   "errorCodeExpired": "Koodi vanheni ennen kuin kukaan käytti sitä. Lähetä uudelleen saadaksesi uuden koodin.",
   "errorBadServer": "Palvelimen osoite ei ole kelvollinen. Sen on alettava wss://.",
+  "errorRateLimited": "Liian monta yritystä peräkkäin; odota hetki ja yritä uudelleen.",
   "errorConnect": "Toiseen laitteeseen ei saatu yhteyttä. Varmista, että molemmat laitteet ovat verkossa, ja yritä uudelleen.",
   "errorInvalidOffer": "Tarjous rikkoi turvasääntöä, joten se hylättiin.",
   "errorStorage": "Tiedostoa ei voitu lukea tai tallentaa.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Tietoja",
   "settingsAboutBody": "TotalDrop on ilmainen ja avointa lähdekoodia, ja se rahoitetaan lahjoituksilla. Lisenssi: GPL-3.0-or-later.",
   "settingsPrivacy": "Yksityisyys",
-  "settingsPrivacyBody": "Kohtauspalvelin, välityspalvelin ja Cloudflaren STUN-palvelin näkevät IP-osoitteesi, ja niin näkee myös toinen laite, kun yhdistätte suoraan (ellei yksityisyystila ole käytössä). Mikään niistä ei näe tiedostojen nimiä, sisältöä tai avaimia, eivätkä palvelimemme tallenna lokeja. Tiedostot kulkevat suoraan laitteiden välillä aina kun mahdollista, muuten välityspalvelimen kautta; ne ovat päästä päähän salattuja kummassakin tapauksessa.",
+  "settingsPrivacyBody": "Kohtauspalvelin, välityspalvelin ja Cloudflaren STUN-palvelin näkevät IP-osoitteesi, ja niin näkee myös toinen laite, kun yhdistätte suoraan (ellei yksityisyystila ole käytössä). Mikään niistä ei näe tiedostojen nimiä, sisältöä tai avaimia. Palvelimemme eivät itse tallenna lokeja, mutta niitä ylläpitävä Cloudflare säilyttää otoksen pyynnöistä IP-osoitteineen vähintään 31 päivää. Tiedostot kulkevat suoraan laitteiden välillä aina kun mahdollista, muuten välityspalvelimen kautta; ne ovat päästä päähän salattuja kummassakin tapauksessa.",
   "privacyMode": "Piilota osoitteeni toiselta laitteelta",
   "privacyModeHint": "Yksityisyystila: kaikki kulkee välityspalvelimen kautta, joten toinen laite ei koskaan saa tietää IP-osoitettasi. Hitaampi, ja toisen laitteen on käytettävä samaa välityspalvelinta (oletuspalvelin käyttää).",
   "privacyModeConfirmTitle": "Otetaanko yksityisyystila käyttöön?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Avaa Automaattinen käynnistys",
   "setupBackgroundSkip": "Ei nyt",
   "settingsBackground": "Siirrot taustalla",
-  "settingsBackgroundOpen": "Akkuasetukset"
+  "settingsBackgroundOpen": "Akkuasetukset",
+  "receiveScanQr": "Lue QR-koodi",
+  "receiveScanQrHint": "Osoita kameralla lähettäjän näytöllä näkyvää QR-koodia.",
+  "receiveCameraDenied": "Kameran käyttöä ei sallittu. Voit silti kirjoittaa tai liittää koodin.",
+  "receiveCameraUnavailable": "Tässä laitteessa ei ole käytettävää kameraa. Kirjoita tai liitä koodi sen sijaan.",
+  "receiveWith": "Vastaanota TotalDropilla"
 }

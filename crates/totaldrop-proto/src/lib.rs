@@ -4,8 +4,10 @@
 //! Protocol rules of TotalDrop version 0 that do not involve cryptography:
 //! transfer codes (spec section 5), limits and path safety (spec section 11).
 
+mod cbor;
 pub mod portmap;
 pub mod relay;
+pub mod relay_directory;
 pub mod wire;
 
 use unicode_normalization::UnicodeNormalization;
@@ -236,9 +238,23 @@ pub fn ascii_digits(text: &str) -> String {
         .collect()
 }
 
-/// The longest text [`TransferCode::from_link`] reads. A link with the
-/// longest code and every character escaped is far shorter.
+/// The longest text [`TransferCode::classify_link`] and
+/// [`TransferCode::from_link`] read. A link with the longest code and every
+/// character escaped is far shorter.
 pub const MAX_LINK_BYTES: usize = 1024;
+
+/// What a TotalDrop receive link carries when classified by
+/// [`TransferCode::classify_link`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiveLink {
+    /// A valid transfer code.
+    Code(TransferCode),
+    /// Empty input, or a receive link prefix with nothing where the code goes.
+    Empty,
+    /// Input longer than [`MAX_LINK_BYTES`], or anything that fails to parse
+    /// as a valid transfer code (including query strings and malformed codes).
+    Invalid,
+}
 
 /// `%XX` escapes decoded once; a `%` not followed by two hex digits stays
 /// as it is, and bytes that are not UTF-8 become U+FFFD.
@@ -397,26 +413,101 @@ impl TransferCode {
         None
     }
 
-    /// The code in a TotalDrop link (`https://totaldrop.app/r#…`,
-    /// `totaldrop://r/…`) or a bare code. Strict, unlike
-    /// [`TransferCode::find`]: after the prefix, the whole rest must be the
-    /// code, with `%XX` escapes decoded once. This reads command-line
-    /// arguments, QR codes and links that other apps hand to TotalDrop, so
-    /// a file name, a query or a text with a date in it must not become a
-    /// code. Anything longer than [`MAX_LINK_BYTES`] is refused unread.
-    pub fn from_link(text: &str) -> Option<Self> {
+    /// Classify a TotalDrop receive link (`https://totaldrop.app/r#…`,
+    /// `https://totaldrop.app/r/#…`, `http://totaldrop.app/r#…`,
+    /// `http://totaldrop.app/r/#…`, `totaldrop://r/…`, `totaldrop:…`, matched
+    /// ASCII-case-insensitively) or a bare code into a valid
+    /// [`ReceiveLink::Code`], an empty prefix [`ReceiveLink::Empty`], or
+    /// [`ReceiveLink::Invalid`].
+    ///
+    /// Strict, unlike [`TransferCode::find`]: after the prefix, the whole rest
+    /// must be the code, with `%XX` escapes decoded once. Anything longer than
+    /// [`MAX_LINK_BYTES`] is refused unread as [`ReceiveLink::Invalid`].
+    pub fn classify_link(text: &str) -> ReceiveLink {
         if text.len() > MAX_LINK_BYTES {
-            return None;
+            return ReceiveLink::Invalid;
         }
         // Before the prefixes: a mark in front of the link hides them.
         let t = strip_invisible_format(text);
         let t = t.trim();
-        let raw = t
-            .strip_prefix("https://totaldrop.app/r#")
-            .or_else(|| t.strip_prefix("http://totaldrop.app/r#"))
-            .or_else(|| t.strip_prefix("totaldrop://r/"))
-            .or_else(|| t.strip_prefix("totaldrop:"))
+        if matches!(
+            t.to_ascii_lowercase().as_str(),
+            "" | "totaldrop:"
+                | "totaldrop://r"
+                | "totaldrop://r/"
+                | "totaldrop://r?"
+                | "totaldrop://r#"
+                | "totaldrop://r?#"
+                | "totaldrop://r/?"
+                | "totaldrop://r/#"
+                | "totaldrop://r/?#"
+                | "https://totaldrop.app/r"
+                | "https://totaldrop.app/r/"
+                | "https://totaldrop.app/r#"
+                | "https://totaldrop.app/r/#"
+                | "https://totaldrop.app/r?"
+                | "https://totaldrop.app/r/?"
+                | "https://totaldrop.app/r?#"
+                | "https://totaldrop.app/r/?#"
+                | "http://totaldrop.app/r"
+                | "http://totaldrop.app/r/"
+                | "http://totaldrop.app/r#"
+                | "http://totaldrop.app/r/#"
+                | "http://totaldrop.app/r?"
+                | "http://totaldrop.app/r/?"
+                | "http://totaldrop.app/r?#"
+                | "http://totaldrop.app/r/?#"
+        ) {
+            return ReceiveLink::Empty;
+        }
+        let raw = strip_prefix_ascii_case(t, "https://totaldrop.app/r#")
+            .or_else(|| strip_prefix_ascii_case(t, "https://totaldrop.app/r/#"))
+            .or_else(|| strip_prefix_ascii_case(t, "http://totaldrop.app/r#"))
+            .or_else(|| strip_prefix_ascii_case(t, "http://totaldrop.app/r/#"))
+            .or_else(|| strip_prefix_ascii_case(t, "totaldrop://r/"))
+            .or_else(|| strip_prefix_ascii_case(t, "totaldrop:"))
             .unwrap_or(t);
+        match Self::parse(&percent_decode(raw)) {
+            Ok(code) => ReceiveLink::Code(code),
+            Err(_) => ReceiveLink::Invalid,
+        }
+    }
+
+    /// The code in a TotalDrop link (`https://totaldrop.app/r#…`,
+    /// `https://totaldrop.app/r/#…`, `totaldrop://r/…`) or a bare code.
+    /// Strict, unlike [`TransferCode::find`]: after the prefix, the whole rest
+    /// must be the code, with `%XX` escapes decoded once. This reads
+    /// command-line arguments, QR codes and links that other apps hand to
+    /// TotalDrop, so a file name, a query or a text with a date in it must not
+    /// become a code. Anything longer than [`MAX_LINK_BYTES`] is refused
+    /// unread.
+    pub fn from_link(text: &str) -> Option<Self> {
+        match Self::classify_link(text) {
+            ReceiveLink::Code(code) => Some(code),
+            ReceiveLink::Empty | ReceiveLink::Invalid => None,
+        }
+    }
+
+    /// The link a QR code carries (`https://totaldrop.app/r#…`). The code
+    /// sits after `#`, so it never reaches a web server (#29).
+    pub fn qr_link(&self) -> String {
+        format!("https://totaldrop.app/r#{self}")
+    }
+
+    /// The code in a scanned QR code (`https://totaldrop.app/r#…`,
+    /// `https://totaldrop.app/r/#…` or `totaldrop://r/…`, #29). Unlike
+    /// [`TransferCode::from_link`], bare codes, `http://`, and `totaldrop:`
+    /// without `//r/` are refused so an unrelated QR code in view is never
+    /// read as a transfer code.
+    pub fn from_qr(text: &str) -> Option<Self> {
+        if text.len() > MAX_LINK_BYTES {
+            return None;
+        }
+        let clean = strip_invisible_format(text);
+        let t = clean.trim();
+        let raw = strip_prefix_ascii_case(t, "https://totaldrop.app/r#")
+            .or_else(|| strip_prefix_ascii_case(t, "https://totaldrop.app/r/#"))
+            .or_else(|| strip_prefix_ascii_case(t, "totaldrop://r/"))?;
         Self::parse(&percent_decode(raw)).ok()
     }
 
@@ -445,6 +536,13 @@ impl TransferCode {
         }
         s
     }
+}
+
+fn strip_prefix_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| s.get(prefix.len()..))
+        .flatten()
 }
 
 impl core::fmt::Display for TransferCode {
@@ -738,8 +836,13 @@ mod tests {
     fn codes_from_links() {
         for text in [
             "https://totaldrop.app/r#7-abandon-ability",
+            "https://totaldrop.app/r/#7-abandon-ability",
+            "HTTPS://TOTALDROP.APP/R#7-Abandon-Ability",
+            "HTTPS://TOTALDROP.APP/R/#7-Abandon-Ability",
             "http://totaldrop.app/r#7-abandon-ability",
+            "http://totaldrop.app/r/#7-abandon-ability",
             "totaldrop://r/7-abandon-ability",
+            "TOTALDROP://R/7-Abandon-Ability",
             "totaldrop:7-abandon-ability",
             "totaldrop://r/7%20abandon%20ability",
             " 7-abandon-ability ",
@@ -808,10 +911,160 @@ mod tests {
     fn long_links_are_not_read() {
         let pad = " ".repeat(MAX_LINK_BYTES);
         assert_eq!(link(&format!("totaldrop://r/7-abandon-ability{pad}")), None);
+        assert_eq!(
+            TransferCode::classify_link(&format!("totaldrop://r/7-abandon-ability{pad}")),
+            ReceiveLink::Invalid
+        );
+        assert_eq!(
+            TransferCode::classify_link(&format!("https://totaldrop.app/r{pad}")),
+            ReceiveLink::Invalid
+        );
         let just = " ".repeat(MAX_LINK_BYTES - "totaldrop://r/7-abandon-ability".len());
         assert_eq!(
             link(&format!("totaldrop://r/7-abandon-ability{just}")),
             Some("7-abandon-ability".into())
         );
+    }
+
+    #[test]
+    fn receive_links_are_classified_and_match_from_link() {
+        let want = TransferCode::parse("7-harbor-rocket").unwrap();
+        let valid = [
+            "https://totaldrop.app/r#7-harbor-rocket",
+            "https://totaldrop.app/r/#7-harbor-rocket",
+            "HTTPS://TOTALDROP.APP/R#7-Harbor-Rocket",
+            "HTTPS://TOTALDROP.APP/R/#7-Harbor-Rocket",
+            "http://totaldrop.app/r#7-harbor-rocket",
+            "http://totaldrop.app/r/#7-harbor-rocket",
+            "HTTP://TOTALDROP.APP/R/#7-Harbor-Rocket",
+            "totaldrop://r/7-harbor-rocket",
+            "TOTALDROP://R/7-Harbor-Rocket",
+            "totaldrop:7-harbor-rocket",
+            "TOTALDROP:7-Harbor-Rocket",
+            "https://totaldrop.app/r#7%20harbor%20rocket",
+            "totaldrop://r/%37-harbor-rocket",
+            " \u{2068}https://totaldrop.app/r#7-harbor-rocket\u{2069} ",
+            "\u{FEFF}totaldrop://r/7-har\u{200B}bor-rocket",
+            " 7-harbor-rocket ",
+        ];
+        for s in valid {
+            let classified = TransferCode::classify_link(s);
+            assert_eq!(classified, ReceiveLink::Code(want.clone()), "{s:?}");
+            assert_eq!(TransferCode::from_link(s), Some(want.clone()), "{s:?}");
+        }
+
+        let empty = [
+            "",
+            "   ",
+            "\u{2068}\u{2069}",
+            "totaldrop:",
+            "TOTALDROP:",
+            "totaldrop://r",
+            "totaldrop://r/",
+            "TOTALDROP://R/",
+            "totaldrop://r?",
+            "totaldrop://r#",
+            "totaldrop://r?#",
+            "totaldrop://r/?",
+            "totaldrop://r/#",
+            "totaldrop://r/?#",
+            "TOTALDROP://R/?#",
+            "https://totaldrop.app/r",
+            "https://totaldrop.app/r/",
+            "https://totaldrop.app/r#",
+            "https://totaldrop.app/r/#",
+            "https://totaldrop.app/r?",
+            "https://totaldrop.app/r/?",
+            "https://totaldrop.app/r?#",
+            "https://totaldrop.app/r/?#",
+            "HTTPS://TOTALDROP.APP/R",
+            "HTTPS://TOTALDROP.APP/R/",
+            "HTTPS://TOTALDROP.APP/R#",
+            "HTTPS://TOTALDROP.APP/R/#",
+            "HTTPS://TOTALDROP.APP/R/?",
+            "HTTPS://TOTALDROP.APP/R/?#",
+            "http://totaldrop.app/r",
+            "http://totaldrop.app/r/",
+            "http://totaldrop.app/r#",
+            "http://totaldrop.app/r/#",
+            "http://totaldrop.app/r?",
+            "http://totaldrop.app/r/?",
+            "http://totaldrop.app/r?#",
+            "http://totaldrop.app/r/?#",
+            "HTTP://TOTALDROP.APP/R/#",
+            " \u{2068}https://totaldrop.app/r#\u{2069} ",
+            "\u{FEFF}totaldrop://r/\u{200B}",
+        ];
+        for s in empty {
+            let classified = TransferCode::classify_link(s);
+            assert_eq!(classified, ReceiveLink::Empty, "{s:?}");
+            assert_eq!(TransferCode::from_link(s), None, "{s:?}");
+        }
+
+        let too_long = "a".repeat(MAX_LINK_BYTES + 1);
+        let invalid = [
+            "totaldrop://r/x?c=7-harbor-rocket",
+            "totaldrop://r?c=7-harbor-rocket",
+            "https://totaldrop.app/r?x#7-harbor-rocket",
+            "https://totaldrop.app/r?x=1",
+            "https://totaldrop.app/r/?x=1",
+            "https://totaldrop.app/r#7-harbor",
+            "https://totaldrop.app/r/#7-harbor",
+            "HTTPS://TOTALDROP.APP/R/#7-harbor",
+            "https://totaldrop.app/r#?",
+            "https://totaldrop.app/r#[bad]",
+            "http://totaldrop.app/r?x=1",
+            "http://totaldrop.app/r#7-harbor",
+            "http://totaldrop.app/r/#7-harbor",
+            "totaldrop:7-harbor",
+            "totaldrop://r/7-harbor",
+            "totaldrop://r/7-harbor-rocket?x=1",
+            "https://totaldrop.app/r#%20",
+            too_long.as_str(),
+        ];
+        for s in invalid {
+            let classified = TransferCode::classify_link(s);
+            assert_eq!(classified, ReceiveLink::Invalid, "{s:?}");
+            assert_eq!(TransferCode::from_link(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn qr_codes_accept_only_totaldrop_https_and_custom_scheme_links() {
+        let qr = |s: &str| TransferCode::from_qr(s).map(|c| c.to_string());
+        let parsed = TransferCode::parse("7-harbor-rocket").unwrap();
+        assert_eq!(parsed.qr_link(), "https://totaldrop.app/r#7-harbor-rocket");
+        assert_eq!(qr(&parsed.qr_link()), Some("7-harbor-rocket".into()));
+        assert_eq!(
+            qr("  \u{00AD}\u{2068}HTTPS://TOTALDROP.APP/R#7-Harbor-Rocket\u{2069} "),
+            Some("7-harbor-rocket".into())
+        );
+        assert_eq!(
+            qr("https://totaldrop.app/r/#7-harbor-rocket"),
+            Some("7-harbor-rocket".into())
+        );
+        assert_eq!(
+            qr("totaldrop://r/7%20harbor%20rocket"),
+            Some("7-harbor-rocket".into())
+        );
+        assert_eq!(
+            qr("TOTALDROP://R/12-zoo-zone-able"),
+            Some("12-zoo-zone-able".into())
+        );
+
+        for rejected in [
+            "7-harbor-rocket",
+            "http://totaldrop.app/r#7-harbor-rocket",
+            "totaldrop:7-harbor-rocket",
+            "https://totaldrop.app/r/7-harbor-rocket",
+            "https://totaldrop.app/r?c=7-harbor-rocket",
+            "https://totaldrop.app/r#7-harbor-rocket?x=1",
+            "https://evil.example/r#7-harbor-rocket",
+            "totaldrop://r/%2537-harbor-rocket",
+            "WIFI:S:Home;T:WPA;P:secret;;",
+            "",
+        ] {
+            assert_eq!(qr(rejected), None, "{rejected:?}");
+        }
     }
 }

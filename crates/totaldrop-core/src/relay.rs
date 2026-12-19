@@ -26,6 +26,12 @@ pub const DEFAULT_STUN: &str = wire::DEFAULT_STUN;
 const PROBE_WAIT: Duration = Duration::from_millis(700);
 /// How much longer a STUN round waits once one server has answered.
 const AFTER_ANSWER: Duration = Duration::from_millis(150);
+/// Maximum consecutive `recv_from` errors tolerated in one STUN probe round
+/// before giving up (#428). Windows reports ICMP "port unreachable" from an
+/// unresponsive STUN server as `WSAECONNRESET` on the shared UDP socket;
+/// continuing lets another server's answer arrive, while capping consecutive
+/// errors stops a broken socket from spinning until the probe deadline.
+const MAX_RECV_ERRORS: usize = 16;
 
 /// How often an idle relay link pings, so proxies keep it open.
 const KEEPALIVE: Duration = Duration::from_secs(20);
@@ -64,24 +70,30 @@ struct Limits {
     time: Duration,
     /// Bytes sent.
     bytes: u64,
-    /// Tries in a row that did not get signed in.
+    /// Tries in a row that carried nothing from the other device.
     refused: u32,
     /// How long datagrams may go out with nothing at all coming back
     /// before the connection counts as dead.
     silence: Duration,
     /// How often an idle connection is pinged.
     keepalive: Duration,
+    /// First wait before trying again.
+    retry_first: Duration,
+    /// Longest wait between two tries.
+    retry_max: Duration,
 }
 
-/// The relays' limits for one connection (protocol notes, item 23): the
-/// link keeps them over all its connections, so that its own reconnects do
-/// not get round them. The relays count per connection only.
+/// The relays' limits for one pair and key (protocol notes, item 23): the
+/// link keeps them over all its own connections too, so it stops trying once
+/// they are spent (#189, #190).
 const LIMITS: Limits = Limits {
     time: Duration::from_secs(6 * 60 * 60),
     bytes: 32 * 1024 * 1024 * 1024,
     refused: 10,
     silence: SILENCE,
     keepalive: KEEPALIVE,
+    retry_first: RETRY_FIRST,
+    retry_max: RETRY_MAX,
 };
 
 /// Check a relay URL the same way as a rendezvous server address:
@@ -130,14 +142,14 @@ fn stun_targets(found: &[SocketAddr], ipv6: bool) -> Vec<SocketAddr> {
 }
 
 /// [`discover`], asking each of `pending` once per round.
-async fn discover_at(socket: &UdpSocket, mut pending: Vec<SocketAddr>) -> Vec<SocketAddr> {
+async fn discover_at(socket: &UdpSocket, pending: Vec<SocketAddr>) -> Vec<SocketAddr> {
     let Ok(local) = socket.local_addr() else {
         return Vec::new();
     };
     let ipv6 = local.is_ipv6();
     // A dual-stack socket sends to IPv4 through IPv4-mapped addresses and
     // reports them as such; compare in canonical form.
-    let Some(udp) = socket
+    let Some(mut udp) = socket
         .try_clone()
         .ok()
         .filter(|c| c.set_nonblocking(true).is_ok())
@@ -145,6 +157,56 @@ async fn discover_at(socket: &UdpSocket, mut pending: Vec<SocketAddr>) -> Vec<So
     else {
         return Vec::new();
     };
+    discover_rounds(&mut udp, pending, ipv6).await
+}
+
+/// Abstract UDP transport for STUN discovery so `discover_rounds` and
+/// `collect_stun_replies` stay `Send` inside `tokio::spawn` without
+/// higher-ranked closure lifetimes (#428).
+trait StunSocket: Send {
+    fn send_stun(
+        &mut self,
+        req: [u8; 20],
+        target: SocketAddr,
+    ) -> impl std::future::Future<Output = std::io::Result<()>> + Send;
+
+    fn recv_stun(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<([u8; 512], usize, SocketAddr)>> + Send;
+}
+
+impl StunSocket for tokio::net::UdpSocket {
+    async fn send_stun(&mut self, req: [u8; 20], target: SocketAddr) -> std::io::Result<()> {
+        tokio::net::UdpSocket::send_to(self, &req, target)
+            .await
+            .map(|_| ())
+    }
+
+    async fn recv_stun(&mut self) -> std::io::Result<([u8; 512], usize, SocketAddr)> {
+        let mut buf = [0u8; 512];
+        let (n, from) = tokio::net::UdpSocket::recv_from(self, &mut buf).await?;
+        Ok((buf, n, from))
+    }
+}
+
+/// How one STUN probe round ended (#428).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StunRound {
+    /// Every asked server answered, or the round's deadline elapsed.
+    Completed,
+    /// `recv_from` failed [`MAX_RECV_ERRORS`] times in a row, so the socket is
+    /// unusable and another round must not be started.
+    SocketBroken,
+}
+
+/// Run up to two STUN probe rounds over `pending`, stopping once a server
+/// answers, none remain reachable, or [`StunRound::SocketBroken`] reports a
+/// persistently failing socket (#428).
+async fn discover_rounds<S: StunSocket>(
+    udp: &mut S,
+    mut pending: Vec<SocketAddr>,
+    ipv6: bool,
+) -> Vec<SocketAddr> {
     let mut seen = Vec::new();
     for _ in 0..2 {
         let mut asked: Vec<(SocketAddr, [u8; 12])> = Vec::new();
@@ -155,8 +217,8 @@ async fn discover_at(socket: &UdpSocket, mut pending: Vec<SocketAddr>) -> Vec<So
             }
             // A family without a route fails here at once and is dropped.
             if udp
-                .send_to(
-                    &wire::stun_request(&id),
+                .send_stun(
+                    wire::stun_request(&id),
                     crate::path::in_family(*server, ipv6),
                 )
                 .await
@@ -166,40 +228,67 @@ async fn discover_at(socket: &UdpSocket, mut pending: Vec<SocketAddr>) -> Vec<So
             }
         }
         pending.retain(|s| asked.iter().any(|(a, _)| a == s));
-        let Some(mut deadline) = tokio::time::Instant::now().checked_add(PROBE_WAIT) else {
+        let Some(deadline) = tokio::time::Instant::now().checked_add(PROBE_WAIT) else {
             return seen;
         };
-        let mut buf = [0u8; 512];
-        while !asked.is_empty()
-            && let Ok(Ok((n, from))) =
-                tokio::time::timeout_at(deadline, udp.recv_from(&mut buf)).await
-        {
-            let from = crate::path::canonical(from);
-            let answer = asked.iter().position(|(server, id)| {
-                *server == from
-                    && buf
-                        .get(..n)
-                        .and_then(|m| wire::parse_stun_response(m, id))
-                        .is_some()
-            });
-            if let Some(i) = answer {
-                let (server, id) = asked.swap_remove(i);
-                if let Some(addr) = buf.get(..n).and_then(|m| wire::parse_stun_response(m, &id)) {
-                    seen.push(crate::path::canonical(addr));
-                }
-                pending.retain(|s| *s != server);
-                // One answer is enough to go on with; the other family
-                // gets only a short while more.
-                if let Some(soon) = tokio::time::Instant::now().checked_add(AFTER_ANSWER) {
-                    deadline = deadline.min(soon);
-                }
-            }
-        }
-        if pending.is_empty() || !seen.is_empty() {
+        let outcome = collect_stun_replies(udp, asked, &mut pending, &mut seen, deadline).await;
+        if outcome == StunRound::SocketBroken || pending.is_empty() || !seen.is_empty() {
             break;
         }
     }
     seen
+}
+
+/// Read STUN answers for `asked` until all have answered, `deadline` expires,
+/// or [`MAX_RECV_ERRORS`] `recv_from` errors happen in a row (#428).
+async fn collect_stun_replies<S: StunSocket>(
+    udp: &mut S,
+    mut asked: Vec<(SocketAddr, [u8; 12])>,
+    pending: &mut Vec<SocketAddr>,
+    seen: &mut Vec<SocketAddr>,
+    mut deadline: tokio::time::Instant,
+) -> StunRound {
+    let mut errors = 0usize;
+    while !asked.is_empty() {
+        // `timeout_at` polls the socket before checking the clock, so a stream
+        // of unmatched datagrams that keeps `recv` ready must not run past
+        // `deadline` (#428).
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let (buf, n, from) = match tokio::time::timeout_at(deadline, udp.recv_stun()).await {
+            Ok(Ok(packet)) => {
+                errors = 0;
+                packet
+            }
+            Ok(Err(_)) => {
+                errors = errors.saturating_add(1);
+                if errors >= MAX_RECV_ERRORS {
+                    return StunRound::SocketBroken;
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
+        let from = crate::path::canonical(from);
+        let answer = asked.iter().enumerate().find_map(|(i, (server, id))| {
+            (*server == from)
+                .then(|| buf.get(..n).and_then(|m| wire::parse_stun_response(m, id)))
+                .flatten()
+                .map(|addr| (i, addr))
+        });
+        if let Some((i, addr)) = answer {
+            let (server, _) = asked.swap_remove(i);
+            seen.push(crate::path::canonical(addr));
+            pending.retain(|s| *s != server);
+            // One answer is enough to go on with; the other family
+            // gets only a short while more.
+            if let Some(soon) = tokio::time::Instant::now().checked_add(AFTER_ANSWER) {
+                deadline = deadline.min(soon);
+            }
+        }
+    }
+    StunRound::Completed
 }
 
 /// Holds a relay link back until a connection attempt needs the relay, so
@@ -294,8 +383,8 @@ impl Drop for Link {
 /// pause (#185): both relays end the other side's connection when one
 /// side's closes, and QUIC rides out a short gap. The relay lets a new
 /// sign-in with the same key replace a socket that died unnoticed (#190).
-/// After [`Limits::refused`] tries in a row that never signed
-/// in, the link gives up. Failures are otherwise silent: the relay is only
+/// After [`Limits::refused`] tries in a row that carried nothing from the
+/// peer, the link gives up. Failures are otherwise silent: the relay is only
 /// one of the paths. A connection that dies without either end noticing
 /// is given up once datagrams go out and nothing comes back for 10 seconds
 /// ([`SILENCE`]).
@@ -339,7 +428,7 @@ fn spawn_with(
         };
         let mut sent = 0u64;
         let mut refused = 0u32;
-        let mut pause = RETRY_FIRST;
+        let mut pause = limits.retry_first;
         loop {
             let started = tokio::time::Instant::now();
             if started >= end || sent >= limits.bytes || refused >= limits.refused {
@@ -364,7 +453,7 @@ fn spawn_with(
             } else {
                 None
             };
-            let mut signed_in = false;
+            let mut carried = false;
             let ended = tokio::time::timeout_at(
                 end,
                 run(
@@ -374,7 +463,7 @@ fn spawn_with(
                     Conn {
                         pipes: &mut pipes,
                         sent: &mut sent,
-                        signed_in: &mut signed_in,
+                        carried: &mut carried,
                         silence: limits.silence,
                         keepalive: limits.keepalive,
                         first,
@@ -383,21 +472,24 @@ fn spawn_with(
                 ),
             )
             .await;
-            match ended {
+            let parked = match ended {
                 // The endpoint is gone, or the time is up.
                 Ok(Ok(Ended::Outgoing)) | Err(_) => return,
-                Ok(Ok(Ended::Relay) | Err(_)) => {}
-            }
-            refused = if signed_in {
-                0
-            } else {
-                refused.saturating_add(1)
+                Ok(Ok(Ended::Parked)) => true,
+                Ok(Ok(Ended::Relay) | Err(_)) => false,
             };
-            if started.elapsed() >= RETRY_RESET {
-                pause = RETRY_FIRST;
+            if carried {
+                refused = 0;
+                if started.elapsed() >= RETRY_RESET {
+                    pause = limits.retry_first;
+                }
+            } else if !parked {
+                refused = refused.saturating_add(1);
             }
-            tokio::time::sleep(pause).await;
-            pause = pause.saturating_mul(2).min(RETRY_MAX);
+            if !parked {
+                tokio::time::sleep(pause).await;
+                pause = pause.saturating_mul(2).min(limits.retry_max);
+            }
         }
     });
     Link { task, park }
@@ -407,7 +499,10 @@ fn spawn_with(
 enum Ended {
     /// This side has nothing more to send: the endpoint was dropped.
     Outgoing,
-    /// The relay closed the connection.
+    /// This side closed the connection because the link is parked on the
+    /// direct path.
+    Parked,
+    /// The relay closed the connection, or stopped answering.
     Relay,
 }
 
@@ -416,8 +511,8 @@ struct Conn<'a> {
     pipes: &'a mut RelayPipes,
     /// Bytes sent over all connections.
     sent: &'a mut u64,
-    /// Set once the relay accepted the endpoint key.
-    signed_in: &'a mut bool,
+    /// Set once a datagram from the other device came through.
+    carried: &'a mut bool,
     silence: Duration,
     keepalive: Duration,
     /// A datagram to send as soon as the connection is up.
@@ -452,7 +547,7 @@ async fn run(url: &str, own: &EndpointKey, peer: [u8; 32], c: Conn<'_>) -> Resul
     let Conn {
         pipes,
         sent,
-        signed_in,
+        carried,
         silence,
         keepalive,
         first,
@@ -484,10 +579,13 @@ async fn run(url: &str, own: &EndpointKey, peer: [u8; 32], c: Conn<'_>) -> Resul
     })
     .await
     .map_err(|_| Error::Connect("relay: timed out".into()))??;
-    *signed_in = true;
+    // Since when datagrams went out with nothing coming back. A dead TCP
+    // connection is not reported for minutes; this notices it in time.
+    let mut unanswered: Option<tokio::time::Instant> = None;
     if let Some(d) = first {
         let message = wire::frame(&peer, &d);
         *sent = sent.saturating_add(u64::try_from(message.len()).unwrap_or(u64::MAX));
+        unanswered = Some(tokio::time::Instant::now());
         match tokio::time::timeout(silence, ws.send(Message::Binary(message.into()))).await {
             Ok(written) => written.map_err(|e| Error::Connect(format!("relay: {e}")))?,
             Err(_) => return Ok(Ended::Relay),
@@ -503,9 +601,6 @@ async fn run(url: &str, own: &EndpointKey, peer: [u8; 32], c: Conn<'_>) -> Resul
     let mut liveness = tokio::time::interval(LIVENESS);
     liveness.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     liveness.tick().await;
-    // Since when datagrams went out with nothing coming back. A dead TCP
-    // connection is not reported for minutes; this notices it in time.
-    let mut unanswered: Option<tokio::time::Instant> = None;
     let far = tokio::time::Instant::now()
         .checked_add(LIMITS.time)
         .ok_or(Error::Connect("relay: time".into()))?;
@@ -569,6 +664,7 @@ async fn run(url: &str, own: &EndpointKey, peer: [u8; 32], c: Conn<'_>) -> Resul
                     if let Some((from, datagrams)) = wire::parse_frame(&b)
                         && from == peer
                     {
+                        *carried = true;
                         for d in datagrams {
                             let _ = pipes.incoming.try_send(d.to_vec());
                         }
@@ -585,13 +681,13 @@ async fn run(url: &str, own: &EndpointKey, peer: [u8; 32], c: Conn<'_>) -> Resul
             () = park.notify.notified() => {
                 if !park.carries() {
                     close(&mut ws, silence).await;
-                    return Ok(Ended::Relay);
+                    return Ok(Ended::Parked);
                 }
             }
             _ = idle.tick(), if park.fallback.get().is_some() => {
                 if !park.carries() && last_out.elapsed() >= PARKED_IDLE {
                     close(&mut ws, silence).await;
-                    return Ok(Ended::Relay);
+                    return Ok(Ended::Parked);
                 }
             }
             _ = ping.tick() => {
@@ -678,6 +774,211 @@ mod tests {
         let start = tokio::time::Instant::now();
         assert_eq!(discover_at(&ours, vec![answers, silent]).await, vec![seen]);
         assert!(start.elapsed() < PROBE_WAIT / 2, "{:?}", start.elapsed());
+    }
+
+    enum FakeRecv {
+        Reset,
+        Packet(Vec<u8>, SocketAddr),
+        ReplyToLast(SocketAddr, SocketAddr),
+        SleepThenPacket(Duration, Vec<u8>, SocketAddr),
+        Pending,
+    }
+
+    struct FakeStun {
+        sends: usize,
+        recvs: usize,
+        last_id: [u8; 12],
+        script: std::collections::VecDeque<FakeRecv>,
+        tail: FakeRecv,
+    }
+
+    impl FakeStun {
+        fn new(script: impl IntoIterator<Item = FakeRecv>, tail: FakeRecv) -> Self {
+            Self {
+                sends: 0,
+                recvs: 0,
+                last_id: [0u8; 12],
+                script: script.into_iter().collect(),
+                tail,
+            }
+        }
+    }
+
+    fn pack_datagram(bytes: &[u8], from: SocketAddr) -> ([u8; 512], usize, SocketAddr) {
+        let mut buf = [0u8; 512];
+        buf.get_mut(..bytes.len()).unwrap().copy_from_slice(bytes);
+        (buf, bytes.len(), from)
+    }
+
+    impl StunSocket for FakeStun {
+        async fn send_stun(&mut self, req: [u8; 20], _target: SocketAddr) -> std::io::Result<()> {
+            self.sends = self.sends.saturating_add(1);
+            self.last_id = wire::parse_stun_request(&req).unwrap();
+            Ok(())
+        }
+
+        async fn recv_stun(&mut self) -> std::io::Result<([u8; 512], usize, SocketAddr)> {
+            self.recvs = self.recvs.saturating_add(1);
+            let action = self.script.pop_front().unwrap_or_else(|| match &self.tail {
+                FakeRecv::Reset => FakeRecv::Reset,
+                FakeRecv::Packet(p, from) => FakeRecv::Packet(p.clone(), *from),
+                FakeRecv::ReplyToLast(seen, from) => FakeRecv::ReplyToLast(*seen, *from),
+                FakeRecv::SleepThenPacket(d, p, from) => {
+                    FakeRecv::SleepThenPacket(*d, p.clone(), *from)
+                }
+                FakeRecv::Pending => FakeRecv::Pending,
+            });
+            match action {
+                FakeRecv::Reset => Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+                FakeRecv::Packet(bytes, from) => Ok(pack_datagram(&bytes, from)),
+                FakeRecv::ReplyToLast(seen, from) => {
+                    let reply = wire::stun_response(&self.last_id, seen);
+                    Ok(pack_datagram(&reply, from))
+                }
+                FakeRecv::SleepThenPacket(delay, bytes, from) => {
+                    tokio::time::sleep(delay).await;
+                    Ok(pack_datagram(&bytes, from))
+                }
+                FakeRecv::Pending => std::future::pending().await,
+            }
+        }
+    }
+
+    /// #428: on Windows, an unreachable STUN server makes the shared UDP
+    /// socket report ICMP "port unreachable" as `ConnectionReset`
+    /// (`WSAECONNRESET`); the receive loop keeps waiting so another server's
+    /// answer is not lost.
+    #[tokio::test(start_paused = true)]
+    async fn stun_keeps_waiting_after_a_recv_error() {
+        let dead: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let live: SocketAddr = "[2001:db8::2]:3478".parse().unwrap();
+        let id_dead = [0x11; 12];
+        let id_live = [0x22; 12];
+        let seen_addr: SocketAddr = "[2001:db8::99]:40000".parse().unwrap();
+        let stray = wire::stun_response(&[0xee; 12], "198.51.100.9:9".parse().unwrap());
+        let reply = wire::stun_response(&id_live, seen_addr);
+
+        let mut script = Vec::new();
+        // MAX_RECV_ERRORS - 1 consecutive resets, then a stray datagram
+        // (resets the consecutive counter), then one more reset before the
+        // real STUN reply arrives.
+        for _ in 1..MAX_RECV_ERRORS {
+            script.push(FakeRecv::Reset);
+        }
+        script.push(FakeRecv::Packet(stray.to_vec(), live));
+        script.push(FakeRecv::Reset);
+        script.push(FakeRecv::Packet(reply.to_vec(), live));
+        let mut fake = FakeStun::new(script, FakeRecv::Pending);
+
+        let mut pending = vec![dead, live];
+        let mut seen = Vec::new();
+        let start = tokio::time::Instant::now();
+        let deadline = start.checked_add(PROBE_WAIT).unwrap();
+
+        let outcome = collect_stun_replies(
+            &mut fake,
+            vec![(dead, id_dead), (live, id_live)],
+            &mut pending,
+            &mut seen,
+            deadline,
+        )
+        .await;
+
+        assert_eq!(outcome, StunRound::Completed);
+        assert_eq!(seen, vec![seen_addr]);
+        assert_eq!(pending, vec![dead]);
+        assert_eq!(fake.recvs, MAX_RECV_ERRORS.saturating_add(3));
+        assert_eq!(start.elapsed(), AFTER_ANSWER);
+    }
+
+    /// #428: when a transient `recv_from` error and silence empty the first
+    /// round, the second round still asks again and records the answer.
+    #[tokio::test(start_paused = true)]
+    async fn stun_recovers_in_second_round_after_recv_error_and_timeout() {
+        let target: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let seen_addr: SocketAddr = "203.0.113.5:40000".parse().unwrap();
+        let start = tokio::time::Instant::now();
+        let mut fake = FakeStun::new(
+            [
+                FakeRecv::Reset,
+                FakeRecv::Pending,
+                FakeRecv::ReplyToLast(seen_addr, target),
+            ],
+            FakeRecv::Pending,
+        );
+
+        let got = discover_rounds(&mut fake, vec![target], false).await;
+
+        assert_eq!(got, vec![seen_addr]);
+        assert_eq!(fake.sends, 2);
+        assert_eq!(fake.recvs, 3);
+        assert_eq!(start.elapsed(), PROBE_WAIT);
+    }
+
+    /// #428: a broken socket that fails every `recv_from` returns
+    /// `StunRound::SocketBroken` after `MAX_RECV_ERRORS` and aborts discovery
+    /// without starting a second round.
+    #[tokio::test(start_paused = true)]
+    async fn stun_stops_after_repeated_recv_errors() {
+        let target: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let start = tokio::time::Instant::now();
+        let mut fake = FakeStun::new([], FakeRecv::Reset);
+
+        let got = discover_rounds(&mut fake, vec![target], false).await;
+
+        assert!(got.is_empty());
+        assert_eq!(fake.sends, 1);
+        assert_eq!(fake.recvs, MAX_RECV_ERRORS);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    /// #428: because `timeout_at` polls the socket before checking the clock,
+    /// a flood of unmatched UDP datagrams that stays continuously ready must
+    /// still stop as soon as `deadline` is reached.
+    #[tokio::test(start_paused = true)]
+    async fn stun_stops_at_deadline_despite_unmatched_flood() {
+        let target: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let stray = wire::stun_response(&[0xee; 12], "198.51.100.9:9".parse().unwrap());
+        let mut pending = vec![target];
+        let mut seen = Vec::new();
+        let start = tokio::time::Instant::now();
+        let deadline = start.checked_add(PROBE_WAIT).unwrap();
+        let mut fake = FakeStun::new(
+            [
+                FakeRecv::SleepThenPacket(PROBE_WAIT / 2, stray.to_vec(), target),
+                FakeRecv::SleepThenPacket(PROBE_WAIT / 2, stray.to_vec(), target),
+            ],
+            FakeRecv::Packet(stray.to_vec(), target),
+        );
+
+        let outcome = collect_stun_replies(
+            &mut fake,
+            vec![(target, [0x44; 12])],
+            &mut pending,
+            &mut seen,
+            deadline,
+        )
+        .await;
+
+        assert_eq!(outcome, StunRound::Completed);
+        assert!(seen.is_empty());
+        assert_eq!(pending, vec![target]);
+        assert_eq!(fake.recvs, 2);
+        assert_eq!(start.elapsed(), PROBE_WAIT);
+    }
+
+    /// #428: `discover` must remain `Send` across `.await` points so callers
+    /// such as `tokio::spawn(PreparedSend::run_with(..))` compile cleanly.
+    #[tokio::test]
+    async fn stun_discover_future_is_send_in_tokio_spawn() {
+        let seen: SocketAddr = "203.0.113.5:40000".parse().unwrap();
+        let server = stun_server(seen).await;
+        let ours = crate::transport::bind_socket().unwrap();
+        let target = server.to_string();
+        let got = tokio::spawn(async move { discover(&ours, &target).await })
+            .await
+            .unwrap();
+        assert_eq!(got, vec![seen]);
     }
 
     /// A link whose gate stays shut never connects to the relay; once the
@@ -781,8 +1082,7 @@ mod tests {
             time: Duration::from_millis(1200),
             bytes: u64::MAX,
             refused: u32::MAX,
-            silence: SILENCE,
-            keepalive: KEEPALIVE,
+            ..LIMITS
         };
         let _link = spawn_with(url, own, peer.public(), pipes, gate, limits);
         // Tries at 0 and 0.5 seconds; the next would be at 1.5.
@@ -813,8 +1113,7 @@ mod tests {
             time: Duration::from_secs(3600),
             bytes: 1000,
             refused: u32::MAX,
-            silence: SILENCE,
-            keepalive: KEEPALIVE,
+            ..LIMITS
         };
         let _link = spawn_with(url, own, peer.public(), pipes, gate, limits);
         let mut ws = sign_in(&relay).await;
@@ -1155,7 +1454,7 @@ mod tests {
     }
 
     /// A relay that keeps refusing the link is not tried for ever: after
-    /// `refused` tries in a row that never signed in, the link gives up.
+    /// `refused` tries in a row without peer data, the link gives up.
     #[tokio::test]
     async fn link_gives_up_on_a_relay_that_keeps_refusing() {
         let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1171,8 +1470,7 @@ mod tests {
             time: Duration::from_secs(3600),
             bytes: u64::MAX,
             refused: 3,
-            silence: SILENCE,
-            keepalive: KEEPALIVE,
+            ..LIMITS
         };
         let _link = spawn_with(url, own, peer.public(), pipes, gate, limits);
         // Tries at 0, 0.5 and 1.5 seconds; the next would be at 3.5.
@@ -1185,5 +1483,160 @@ mod tests {
         }
         let after = tokio::time::timeout(Duration::from_secs(4), relay.accept()).await;
         assert!(after.is_err(), "the link kept trying a relay that refuses");
+    }
+
+    /// #460: a relay that accepts sign-in and then stops reading without
+    /// carrying data is counted against `refused` too, while a session that
+    /// carried a peer datagram resets the counter.
+    #[tokio::test]
+    async fn link_gives_up_on_a_relay_that_stalls_after_signing_in() {
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v0/relay", relay.local_addr().unwrap());
+        let (own, peer) = (
+            Arc::new(EndpointKey::generate().unwrap()),
+            EndpointKey::generate().unwrap(),
+        );
+        let (out_tx, outgoing) = tokio::sync::mpsc::channel(16);
+        let (incoming, mut in_rx) = tokio::sync::mpsc::channel(16);
+        let gate = Gate::default();
+        gate.open();
+        let limits = Limits {
+            time: Duration::from_secs(3600),
+            bytes: u64::MAX,
+            refused: 3,
+            silence: Duration::from_millis(300),
+            keepalive: Duration::from_millis(80),
+            retry_first: Duration::from_millis(50),
+            retry_max: Duration::from_millis(200),
+        };
+        let _link = spawn_with(
+            url,
+            own,
+            peer.public(),
+            RelayPipes { outgoing, incoming },
+            gate,
+            limits,
+        );
+
+        // Two failed tries, then a session that carries a peer datagram:
+        // `refused` resets to 0, so three more stalled sessions are allowed.
+        for _ in 0..2 {
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), relay.accept())
+                .await
+                .expect("the link did not try again")
+                .unwrap();
+            drop(stream);
+        }
+        let mut healthy = sign_in(&relay).await;
+        healthy
+            .send(Message::Binary(
+                wire::frame(&peer.public(), &[9; 32]).into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(in_rx.recv().await.as_deref(), Some(&[9u8; 32][..]));
+        drop(healthy);
+
+        // Now the relay signs in and stops reading on three sessions in a row.
+        let mut tasks = Vec::new();
+        for _ in 0..3 {
+            let mut ws = sign_in(&relay).await;
+            tasks.push(tokio::spawn(async move {
+                while ws.send(Message::Ping(vec![0; 125].into())).await.is_ok() {}
+            }));
+        }
+        let gave_up = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = out_tx.closed() => true,
+                _ = relay.accept() => false,
+            }
+        })
+        .await;
+        for t in tasks {
+            t.abort();
+        }
+        assert_eq!(
+            gave_up,
+            Ok(true),
+            "the link did not give up after three stalled sign-ins"
+        );
+    }
+
+    /// #460: closing a relay session because our own link parked on the
+    /// direct path neither spends one of `refused` nor resets a prior fault,
+    /// and a parked reconnect whose `first` datagram goes unanswered counts
+    /// as dead within `silence`.
+    #[tokio::test]
+    async fn parking_neither_spends_nor_resets_refused_tries() {
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v0/relay", relay.local_addr().unwrap());
+        let (own, peer) = (
+            Arc::new(EndpointKey::generate().unwrap()),
+            EndpointKey::generate().unwrap(),
+        );
+        let (out, pipes) = pipes();
+        let gate = Gate::default();
+        gate.open();
+        let limits = Limits {
+            time: Duration::from_secs(3600),
+            bytes: u64::MAX,
+            refused: 2,
+            silence: Duration::from_millis(300),
+            keepalive: KEEPALIVE,
+            retry_first: Duration::from_millis(50),
+            retry_max: Duration::from_millis(200),
+        };
+        let link = spawn_with(url, own, peer.public(), pipes, gate, limits);
+
+        // First try fails (`refused` = 1 of 2).
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), relay.accept())
+            .await
+            .expect("the link did not connect")
+            .unwrap();
+        drop(stream);
+
+        // Second session signs in and is closed by our own `park()`, with no
+        // peer data carried: `refused` stays 1 (neither 2 nor 0).
+        let mut ws = sign_in(&relay).await;
+        let fallback = Fallback::new(tokio::sync::mpsc::channel(1).0);
+        link.park(&fallback);
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "parking did not close the connection");
+
+        // Moving onto the relay still connects (`refused` was not spent). On
+        // this session the relay signs in, reads `first`, and then stays
+        // silent: `first` arms `unanswered`, so the session ends after
+        // `silence`, brings `refused` to 2 of 2, and the link gives up
+        // (`refused` was not reset by parking either).
+        fallback.set_moved(true);
+        out.send(vec![1; 64]).await.unwrap();
+        let mut stalled = sign_in(&relay).await;
+        let _first = tokio::time::timeout(Duration::from_secs(5), stalled.next())
+            .await
+            .expect("the waiting datagram was not sent")
+            .unwrap()
+            .unwrap();
+
+        let gave_up = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = out.closed() => true,
+                _ = relay.accept() => false,
+            }
+        })
+        .await;
+        drop(stalled);
+        assert_eq!(
+            gave_up,
+            Ok(true),
+            "parking reset or stalled the retry limit"
+        );
     }
 }

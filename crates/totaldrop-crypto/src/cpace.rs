@@ -65,9 +65,13 @@ fn prepend_len(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-/// Draft `lv_cat`: every argument with its length prepended.
+/// Draft `lv_cat`: every argument with its length prepended, pre-sized so
+/// secret inputs never trigger heap reallocations (#767).
 fn lv_cat(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let cap: usize = parts
+        .iter()
+        .fold(0usize, |acc, p| acc.saturating_add(len_of_prepend_len(p)));
+    let mut out = Vec::with_capacity(cap);
     for part in parts {
         prepend_len(&mut out, part);
     }
@@ -98,7 +102,9 @@ fn generator_string(prs: &[u8], ci: &[u8], sid: &[u8]) -> Vec<u8> {
 /// Draft `calculate_generator`: hash the generator string with SHA-512 and
 /// map the 64 bytes to the group with the ristretto255 one-way map.
 fn calculate_generator(prs: &[u8], ci: &[u8], sid: &[u8]) -> RistrettoPoint {
-    let digest = Sha512::digest(generator_string(prs, ci, sid));
+    let mut input = generator_string(prs, ci, sid);
+    let digest = Sha512::digest(&input);
+    input.zeroize();
     let mut wide = [0u8; 64];
     wide.copy_from_slice(&digest);
     let g = RistrettoPoint::from_uniform_bytes(&wide);
@@ -207,9 +213,7 @@ impl Cpace {
 
 /// ISK = SHA-512(lv_cat(DSI_ISK, sid, K) || transcript_ir(Ya, ADa, Yb, ADb)).
 fn isk_ir(sid: &[u8], k: &[u8], ya: &[u8], ada: &[u8], yb: &[u8], adb: &[u8]) -> Isk {
-    let mut input = lv_cat(&[DSI_ISK, sid, k]);
-    input.extend_from_slice(&lv_cat(&[ya, ada]));
-    input.extend_from_slice(&lv_cat(&[yb, adb]));
+    let mut input = lv_cat(&[DSI_ISK, sid, k, ya, ada, yb, adb]);
     let digest = Sha512::digest(&input);
     input.zeroize();
     let mut out = [0u8; 64];

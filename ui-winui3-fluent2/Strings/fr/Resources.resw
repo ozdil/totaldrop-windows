@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>L'autre appareil s'est déconnecté avant la fin du transfert.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Trop de tentatives rapprochées ; patientez un instant puis réessayez.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>Impossible de joindre le serveur TotalDrop. Vérifiez votre connexion Internet.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent} %</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>et {count} de plus</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>L'accès à l'appareil photo n'a pas été autorisé. Vous pouvez toujours saisir ou coller le code.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Aucun appareil photo n'est disponible sur cet appareil. Saisissez ou collez le code.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Demandez son code à l'expéditeur.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>Enregistré dans {folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>Scanner le code QR</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Pointez l'appareil photo vers le code QR sur l'écran de l'expéditeur.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Vous avez refusé le texte.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Recevoir des fichiers</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>Recevoir avec TotalDrop</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>Fonctionne via Internet. Quand les appareils ne peuvent pas se joindre directement, le transfert chiffré passe par le serveur relais, qui ne peut pas le lire.</value>
@@ -489,7 +513,7 @@
     <value>Confidentialité</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés, et nos serveurs ne conservent aucun journal. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.</value>
+    <value>Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés. Nos serveurs ne conservent eux-mêmes aucun journal, mais Cloudflare, qui les fait fonctionner, conserve un échantillon des requêtes avec les adresses IP pendant au moins 31 jours. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Enregistrer</value>

@@ -84,6 +84,8 @@
   "@errorCodeExpired": {"description": "Shown to the sender: nobody came for the code before the server let it expire (15 minutes). Same text as cliErrCodeExpired"},
   "errorBadServer": "The server address is not valid. It must start with wss://.",
   "@errorBadServer": {"description": "The rendezvous server address in the settings is not valid. Same text as cliErrBadServer"},
+  "errorRateLimited": "Trying too often; wait a moment and try again.",
+  "@errorRateLimited": {"description": "The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited"},
   "errorConnect": "Could not connect to the other device. Check that both devices are online and try again.",
   "errorInvalidOffer": "The offer broke a safety rule, so it was refused.",
   "errorStorage": "A file could not be read or saved.",
@@ -119,7 +121,7 @@
   "settingsAbout": "About",
   "settingsAboutBody": "TotalDrop is free and open source, funded by donations. Licensed GPL-3.0-or-later.",
   "settingsPrivacy": "Privacy",
-  "settingsPrivacyBody": "The rendezvous server, the relay and Cloudflare's STUN server see your IP address, and so does the other device when you connect directly (unless privacy mode is on). None of them sees file names, contents or keys, and our servers keep no logs. Files go directly between the devices when they can, otherwise through the relay; they are encrypted end to end either way.",
+  "settingsPrivacyBody": "The rendezvous server, the relay and Cloudflare's STUN server see your IP address, and so does the other device when you connect directly (unless privacy mode is on). None of them sees file names, contents or keys. Our servers keep no logs of their own, but Cloudflare, which runs them, keeps a sample of requests with IP addresses for at least 31 days. Files go directly between the devices when they can, otherwise through the relay; they are encrypted end to end either way.",
   "privacyMode": "Hide my address from the other device",
   "privacyModeHint": "Privacy mode: everything goes through the relay, so the other device never learns your IP address. Slower, and the other device must use the same relay (the default one does).",
   "privacyModeConfirmTitle": "Turn on privacy mode?",
@@ -159,7 +161,7 @@
   "back": "Back",
   "codeSuggestions": "Suggestions",
   "progressPercent": "{percent}%",
-  "@progressPercent": {"description": "Transfer progress; use your language's percent style", "placeholders": {"percent": {"type": "int", "format": "decimalPattern"}}},
+  "@progressPercent": {"description": "Unused since #483 and #491; apps format percents from the region", "placeholders": {"percent": {"type": "int", "format": "decimalPattern"}}},
 
   "editUndo": "Undo",
   "@editUndo": {"description": "Linux: in the right-click menu of text fields, which Qt draws; the system's usual word for the command"},
@@ -275,5 +277,15 @@
   "settingsBackground": "Background transfers",
   "@settingsBackground": {"description": "Settings: heading of the section about background transfers"},
   "settingsBackgroundOpen": "Battery settings",
-  "@settingsBackgroundOpen": {"description": "Settings: button that opens the background transfers page"}
+  "@settingsBackgroundOpen": {"description": "Settings: button that opens the background transfers page"},
+  "receiveScanQr": "Scan QR code",
+  "@receiveScanQr": {"description": "Receive screen button and camera screen heading for scanning the transfer QR code (#29)"},
+  "receiveScanQrHint": "Point the camera at the QR code on the sender's screen.",
+  "@receiveScanQrHint": {"description": "Instruction shown on the camera QR scanner screen (#29)"},
+  "receiveCameraDenied": "Camera access was not allowed. You can still type or paste the code.",
+  "@receiveCameraDenied": {"description": "Shown on the Receive screen when camera permission is denied (#29)"},
+  "receiveCameraUnavailable": "No camera is available on this device. Type or paste the code instead.",
+  "@receiveCameraUnavailable": {"description": "Shown on the Receive screen when the device has no usable camera (#29)"},
+  "receiveWith": "Receive with TotalDrop",
+  "@receiveWith": {"description": "Android Quick Settings tile that opens the Receive screen directly (#53)"}
 }

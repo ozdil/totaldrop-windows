@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "このコードは使われていません。入力を間違えたか、有効期限が切れたか、すでに使用済みです。送信者に新しいコードを依頼してください。",
   "cliErrCodeExpired": "誰にも使われないまま、コードの有効期限が切れました。もう一度送信すると新しいコードが発行されます。",
   "cliErrBadServer": "サーバーのアドレスが無効です。「wss://」で始まる必要があります。",
+  "cliErrRateLimited": "試行の間隔が短すぎます。少し待ってからやり直してください。",
   "cliErrServer": "TotalDrop サーバーに接続できませんでした。インターネット接続を確認してください。",
   "cliErrConnect": "相手のデバイスに接続できませんでした。両方のデバイスがオンラインであることを確認して、もう一度お試しください。",
   "cliErrInvalidOffer": "送信内容が安全上のルールに違反していたため、拒否されました。",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "テキストが {size} を超えています。ファイルとして送信してください。",
   "cliDashAlone": "- は標準入力からテキストを読み取るため、ファイルと一緒には指定できません。- という名前のファイルには ./- と書いてください。",
   "cliTypeText": "テキストを入力し、新しい行で Ctrl-D を押してください。",
-  "cliTypeTextWindows": "テキストを入力し、新しい行で Ctrl-Z を押してから Enter を押してください。"
+  "cliTypeTextWindows": "テキストを入力し、新しい行で Ctrl-Z を押してから Enter を押してください。",
+  "cliHelpRelayDirectory": "署名済み CBOR コミュニティリレーディレクトリのパス（既定では無効）。",
+  "cliHelpRelayDirectoryKey": "信頼された 32 バイトの Ed25519 公開鍵の 16 進表記（64 文字、鍵ローテーションのため複数指定可）。",
+  "cliHelpCommunityRelay": "検証済みコミュニティリレーディレクトリからリレー ID を明示的に選択する。",
+  "cliHelpRelayDirectoryMinSequence": "ロールバック防止のために受け入れる最小ディレクトリシーケンス番号（既定: 0）。"
 }

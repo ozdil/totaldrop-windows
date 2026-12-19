@@ -25,6 +25,7 @@ use totaldrop_explorer_ext::{
     format_icon_resource_spec_for_id, prepare_explorer_envelope, resolve_icon_resource_id,
     resolve_verb_title, resolve_verb_tooltip,
 };
+use totaldrop_windows_bridge::activation::ActivationError;
 
 type TestResult = Result<(), Box<dyn StdError>>;
 
@@ -65,7 +66,10 @@ fn explorer_ext_cross_platform_clsid_icon_and_5_locale_golden_parity() -> TestRe
     let bad_10001: Vec<String> = (0..MAX_EXPLORER_SELECTION_ITEMS.saturating_add(1))
         .map(|i| format!(r"C:\t\f{i:05}.txt"))
         .collect();
-    assert!(prepare_explorer_envelope(&bad_10001, Some(1)).is_err());
+    assert_eq!(
+        prepare_explorer_envelope(&bad_10001, Some(1)),
+        Err(ActivationError::TooManyItems { count: 10_001 })
+    );
     Ok(())
 }
 

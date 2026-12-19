@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Koden er ikke i brug: den blev skrevet forkert, er udløbet eller er allerede brugt. Bed afsenderen om en ny.",
   "cliErrCodeExpired": "Koden udløb, før nogen brugte den. Send igen for at få en ny kode.",
   "cliErrBadServer": "Serveradressen er ikke gyldig. Den skal starte med wss://.",
+  "cliErrRateLimited": "For mange forsøg på kort tid; vent et øjeblik, og prøv igen.",
   "cliErrServer": "Kunne ikke nå TotalDrop-serveren. Tjek din internetforbindelse.",
   "cliErrConnect": "Kunne ikke oprette forbindelse til den anden enhed. Tjek, at begge enheder er online, og prøv igen.",
   "cliErrInvalidOffer": "Tilbuddet brød en sikkerhedsregel og blev afvist.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "Teksten er længere end {size}. Send den som en fil i stedet.",
   "cliDashAlone": "- læser en tekst fra standardinput og kan ikke blandes med filer. Skriv ./- for en fil med navnet -.",
   "cliTypeText": "Skriv teksten, og tryk derefter på Ctrl-D på en ny linje.",
-  "cliTypeTextWindows": "Skriv teksten, og tryk derefter på Ctrl-Z og Enter på en ny linje."
+  "cliTypeTextWindows": "Skriv teksten, og tryk derefter på Ctrl-Z og Enter på en ny linje.",
+  "cliHelpRelayDirectory": "Sti til en signeret CBOR-fortegnelse over fællesskabets relæservere (slået fra som standard).",
+  "cliHelpRelayDirectoryKey": "Betroet 32-byte offentlig Ed25519-nøgle i hex (64 tegn; kan gentages ved nøglerotation).",
+  "cliHelpCommunityRelay": "Vælg udtrykkeligt et relæserver-id fra den bekræftede fællesskabsfortegnelse.",
+  "cliHelpRelayDirectoryMinSequence": "Mindste tilladte sekvensnummer for fortegnelsen mod tilbagerulning (standard: 0)."
 }

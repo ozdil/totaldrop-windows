@@ -1123,7 +1123,7 @@ assert ptr
 raw = ctypes.cast(ptr, ctypes.c_char_p).value.decode('utf-8')
 lib.totaldrop_win_string_free(ptr)
 v = json.loads(raw)
-assert v['app_version'] == sys.argv[2] and v['core_version'] == '0.2.0-beta.5' and v['msix_version'] == sys.argv[3], v
+assert v['app_version'] == sys.argv[2] and v['core_version'] == '0.2.0-beta.6' and v['msix_version'] == sys.argv[3], v
 "@
             & $PythonExe -B -c $smokePy (Join-Path $UnpackedDir "totaldrop_windows_ffi.dll") $expectedAppVer $expectedMsixVer
             if ($LASTEXITCODE -ne 0) { throw "Headless ctypes.CDLL smoke test failed" }
@@ -1134,8 +1134,8 @@ assert v['app_version'] == sys.argv[2] and v['core_version'] == '0.2.0-beta.5' a
         Invoke-E2ETest "T3-15" {
             & $PythonExe -B (Join-Path $RepoRoot "tools\render-windows-assets.py") --check
             if ($LASTEXITCODE -ne 0) { throw "render-windows-assets.py --check failed" }
-            & $PythonExe -B (Join-Path $RepoRoot "tools\e2e\verify_assets_kose.py") --out-dir (Join-Path $UnpackedDir "Assets")
-            if ($LASTEXITCODE -ne 0) { throw "verify_assets_kose.py failed on unpacked Assets" }
+            & $PythonExe -B (Join-Path $RepoRoot "tools\e2e\verify_assets_mark.py") --out-dir (Join-Path $UnpackedDir "Assets")
+            if ($LASTEXITCODE -ne 0) { throw "verify_assets_mark.py failed on unpacked Assets" }
             & $PythonExe -B (Join-Path $RepoRoot "tools\e2e\verify_msix_opc.py") --pri-dump $PriDumpPath
             if ($LASTEXITCODE -ne 0) { throw "pri.xml check failed" }
             "Assets, MakePri 35-locale/unplated dump, and strict MSIX unpack verified together"

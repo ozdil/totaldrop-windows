@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Die code is niet in gebruik: hij is verkeerd getypt, verlopen of al gebruikt. Vraag de afzender om een nieuwe.",
   "errorCodeExpired": "De code is verlopen voordat iemand hem gebruikte. Verstuur opnieuw voor een nieuwe code.",
   "errorBadServer": "Het serveradres is niet geldig. Het moet beginnen met wss://.",
+  "errorRateLimited": "Te vaak achter elkaar geprobeerd; wacht even en probeer het opnieuw.",
   "errorConnect": "Kan geen verbinding maken met het andere apparaat. Controleer of beide apparaten online zijn en probeer het opnieuw.",
   "errorInvalidOffer": "Het aanbod overtrad een veiligheidsregel en is daarom geweigerd.",
   "errorStorage": "Een bestand kon niet worden gelezen of opgeslagen.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Over",
   "settingsAboutBody": "TotalDrop is gratis en open source, gefinancierd met donaties. Licentie: GPL-3.0-or-later.",
   "settingsPrivacy": "Privacy",
-  "settingsPrivacyBody": "De ontmoetingsserver, de relayserver en de STUN-server van Cloudflare zien je IP-adres, en het andere apparaat ook bij een rechtstreekse verbinding (tenzij de privacymodus aan staat). Geen van hen ziet bestandsnamen, inhoud of sleutels, en onze servers houden geen logboeken bij. Bestanden gaan waar mogelijk rechtstreeks tussen de apparaten, anders via de relayserver; in beide gevallen zijn ze end-to-end versleuteld.",
+  "settingsPrivacyBody": "De ontmoetingsserver, de relayserver en de STUN-server van Cloudflare zien je IP-adres, en het andere apparaat ook bij een rechtstreekse verbinding (tenzij de privacymodus aan staat). Geen van hen ziet bestandsnamen, inhoud of sleutels. Onze servers houden zelf geen logboeken bij, maar Cloudflare, dat ze draait, bewaart minstens 31 dagen een steekproef van de verzoeken met IP-adressen. Bestanden gaan waar mogelijk rechtstreeks tussen de apparaten, anders via de relayserver; in beide gevallen zijn ze end-to-end versleuteld.",
   "privacyMode": "Mijn adres verbergen voor het andere apparaat",
   "privacyModeHint": "Privacymodus: alles gaat via de relayserver, zodat het andere apparaat je IP-adres nooit te weten komt. Langzamer, en het andere apparaat moet dezelfde relayserver gebruiken (de standaardserver doet dat).",
   "privacyModeConfirmTitle": "Privacymodus aanzetten?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Autostart openen",
   "setupBackgroundSkip": "Niet nu",
   "settingsBackground": "Overdrachten op de achtergrond",
-  "settingsBackgroundOpen": "Batterij-instellingen"
+  "settingsBackgroundOpen": "Batterij-instellingen",
+  "receiveScanQr": "QR-code scannen",
+  "receiveScanQrHint": "Richt de camera op de QR-code op het scherm van de verzender.",
+  "receiveCameraDenied": "Cameratoegang is niet toegestaan. U kunt de code nog steeds typen of plakken.",
+  "receiveCameraUnavailable": "Er is geen camera beschikbaar op dit apparaat. Typ of plak in plaats daarvan de code.",
+  "receiveWith": "Ontvangen met TotalDrop"
 }

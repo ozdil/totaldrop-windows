@@ -104,7 +104,7 @@ fn version_json_matches_canonical_version_buckets() -> TestResult {
     );
     assert_eq!(
         val.get("core_version").and_then(Value::as_str),
-        Some("0.2.0-beta.5")
+        Some("0.2.0-beta.6")
     );
     assert_eq!(
         val.get("msix_version").and_then(Value::as_str),

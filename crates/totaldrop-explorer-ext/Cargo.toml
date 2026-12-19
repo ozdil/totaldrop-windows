@@ -16,7 +16,7 @@ name = "totaldrop_explorer_ext"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-totaldrop-windows-bridge = { version = "0.2.0-beta.5", path = "../totaldrop-windows-bridge" }
+totaldrop-windows-bridge = { version = "0.2.0-beta.6", path = "../totaldrop-windows-bridge" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

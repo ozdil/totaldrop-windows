@@ -515,12 +515,19 @@ impl WinUiWindowRouter {
             *last = msg;
             return;
         }
-        if self.outbox.len() >= MAX_OUTBOX_MESSAGES {
-            let excess = self
+        while self.outbox.len() >= MAX_OUTBOX_MESSAGES {
+            let evict_idx = self
                 .outbox
-                .len()
-                .saturating_sub(MAX_OUTBOX_MESSAGES.saturating_sub(1));
-            self.outbox.drain(..excess);
+                .iter()
+                .position(|entry| {
+                    matches!(
+                        entry,
+                        WinUiBridgeMessage::TransferEvent(TransferViewEvent::Progress { .. })
+                            | WinUiBridgeMessage::MarkAnimationState { .. }
+                    )
+                })
+                .unwrap_or(0);
+            self.outbox.remove(evict_idx);
         }
         self.outbox.push(msg);
     }
@@ -853,5 +860,47 @@ mod tests {
         assert_eq!(router.pending_message_count(), 0);
         assert!(router.outbox.capacity() <= MAX_RETAINED_OUTBOX_CAP);
         Ok(())
+    }
+
+    #[test]
+    fn router_outbox_evicts_progress_and_animation_before_critical_events() {
+        let loc = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let mut router = WinUiWindowRouter::new(1, loc, "0.1.0-beta.1", true);
+        let _ = router.drain_messages();
+
+        let _ = router.on_core_event(Event::Waiting);
+        let _ = router.on_core_event(Event::Connected {
+            words: vec!["one".into(), "two".into(), "three".into(), "four".into()],
+        });
+        let failed = LocalizedTransferError::from_core_error(
+            &CoreError::PeerLeft,
+            &WindowsLocalizer::new(["en-US"], Some("en-US")),
+            false,
+        );
+        router.push_outbox(WinUiBridgeMessage::TransferFailed(failed.clone()));
+
+        for idx in 0..(MAX_OUTBOX_MESSAGES + 64) {
+            let _ = router.set_animations_enabled(idx % 2 == 0);
+            let _ = router.on_core_event(Event::Progress {
+                done: idx as u64,
+                total: 10_000,
+            });
+        }
+
+        assert_eq!(router.pending_message_count(), MAX_OUTBOX_MESSAGES);
+        let drained = router.drain_messages();
+        assert!(drained.iter().any(|m| matches!(
+            m,
+            WinUiBridgeMessage::TransferEvent(TransferViewEvent::Waiting { .. })
+        )));
+        assert!(drained.iter().any(|m| matches!(
+            m,
+            WinUiBridgeMessage::TransferEvent(TransferViewEvent::Connected { .. })
+        )));
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::TransferFailed(err) if err == &failed))
+        );
     }
 }

@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Ce code n'est pas utilisé : il a été mal saisi, a expiré ou a déjà servi. Demandez-en un nouveau à l'expéditeur.",
   "errorCodeExpired": "Le code a expiré avant que quelqu'un ne l'utilise. Envoyez à nouveau pour obtenir un nouveau code.",
   "errorBadServer": "L'adresse du serveur n'est pas valide. Elle doit commencer par wss://.",
+  "errorRateLimited": "Trop de tentatives rapprochées ; patientez un instant puis réessayez.",
   "errorConnect": "Impossible de se connecter à l'autre appareil. Vérifiez que les deux appareils sont en ligne et réessayez.",
   "errorInvalidOffer": "L'offre enfreignait une règle de sécurité, elle a donc été refusée.",
   "errorStorage": "Un fichier n'a pas pu être lu ou enregistré.",
@@ -96,7 +97,7 @@
   "settingsAbout": "À propos",
   "settingsAboutBody": "TotalDrop est gratuit et open source, financé par des dons. Sous licence GPL-3.0-or-later.",
   "settingsPrivacy": "Confidentialité",
-  "settingsPrivacyBody": "Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés, et nos serveurs ne conservent aucun journal. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.",
+  "settingsPrivacyBody": "Le serveur de rendez-vous, le serveur relais et le serveur STUN de Cloudflare voient votre adresse IP, tout comme l'autre appareil lors d'une connexion directe (sauf si le mode confidentialité est activé). Aucun d'eux ne voit les noms de fichiers, leur contenu ni les clés. Nos serveurs ne conservent eux-mêmes aucun journal, mais Cloudflare, qui les fait fonctionner, conserve un échantillon des requêtes avec les adresses IP pendant au moins 31 jours. Les fichiers passent directement d'un appareil à l'autre quand c'est possible, sinon par le serveur relais ; ils sont chiffrés de bout en bout dans les deux cas.",
   "privacyMode": "Masquer mon adresse à l'autre appareil",
   "privacyModeHint": "Mode confidentialité : tout passe par le serveur relais, si bien que l'autre appareil ne connaît jamais votre adresse IP. Plus lent, et l'autre appareil doit utiliser le même serveur relais (c'est le cas de celui par défaut).",
   "privacyModeConfirmTitle": "Activer le mode confidentialité ?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Ouvrir le Démarrage automatique",
   "setupBackgroundSkip": "Pas maintenant",
   "settingsBackground": "Transferts en arrière-plan",
-  "settingsBackgroundOpen": "Réglages de batterie"
+  "settingsBackgroundOpen": "Réglages de batterie",
+  "receiveScanQr": "Scanner le code QR",
+  "receiveScanQrHint": "Pointez l'appareil photo vers le code QR sur l'écran de l'expéditeur.",
+  "receiveCameraDenied": "L'accès à l'appareil photo n'a pas été autorisé. Vous pouvez toujours saisir ou coller le code.",
+  "receiveCameraUnavailable": "Aucun appareil photo n'est disponible sur cet appareil. Saisissez ou collez le code.",
+  "receiveWith": "Recevoir avec TotalDrop"
 }

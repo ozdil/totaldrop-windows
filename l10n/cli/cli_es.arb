@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Ese código no está en uso: se escribió mal, caducó o ya se usó. Pide uno nuevo a quien te envía los archivos.",
   "cliErrCodeExpired": "El código caducó antes de que alguien lo usara. Vuelve a enviar para obtener un código nuevo.",
   "cliErrBadServer": "La dirección del servidor no es válida. Debe empezar por wss://.",
+  "cliErrRateLimited": "Demasiados intentos seguidos; espera un momento y vuelve a intentarlo.",
   "cliErrServer": "No se pudo acceder al servidor de TotalDrop. Comprueba tu conexión a internet.",
   "cliErrConnect": "No se pudo conectar con el otro dispositivo. Comprueba que ambos dispositivos estén en línea y vuelve a intentarlo.",
   "cliErrInvalidOffer": "La oferta incumplía una regla de seguridad, así que se rechazó.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "El texto supera {size}. Envíalo como archivo.",
   "cliDashAlone": "- lee un texto de la entrada estándar y no se puede mezclar con archivos. Para un archivo llamado -, escribe ./-.",
   "cliTypeText": "Escribe el texto y luego pulsa Ctrl-D en una línea nueva.",
-  "cliTypeTextWindows": "Escribe el texto y luego pulsa Ctrl-Z y Enter en una línea nueva."
+  "cliTypeTextWindows": "Escribe el texto y luego pulsa Ctrl-Z y Enter en una línea nueva.",
+  "cliHelpRelayDirectory": "Ruta a un directorio CBOR firmado de servidores de retransmisión comunitarios (desactivado por defecto).",
+  "cliHelpRelayDirectoryKey": "Clave pública Ed25519 de 32 bytes de confianza en hexadecimal (64 caracteres; repetible para rotación de claves).",
+  "cliHelpCommunityRelay": "Elige explícitamente un ID de retransmisión del directorio comunitario verificado.",
+  "cliHelpRelayDirectoryMinSequence": "Número de secuencia mínimo aceptado del directorio para evitar reversiones (por defecto: 0)."
 }

@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Ten kod nie jest używany: został źle wpisany, wygasł albo został już wykorzystany. Poproś nadawcę o nowy.",
   "errorCodeExpired": "Kod wygasł, zanim ktokolwiek go użył. Wyślij ponownie, aby dostać nowy kod.",
   "errorBadServer": "Adres serwera jest nieprawidłowy. Musi zaczynać się od wss://.",
+  "errorRateLimited": "Zbyt wiele prób w krótkim czasie; odczekaj chwilę i spróbuj ponownie.",
   "errorConnect": "Nie można połączyć się z drugim urządzeniem. Sprawdź, czy oba urządzenia są online, i spróbuj ponownie.",
   "errorInvalidOffer": "Oferta naruszyła regułę bezpieczeństwa, więc została odrzucona.",
   "errorStorage": "Nie można odczytać lub zapisać pliku.",
@@ -96,7 +97,7 @@
   "settingsAbout": "O aplikacji",
   "settingsAboutBody": "TotalDrop jest darmowy i ma otwarte źródła, a utrzymuje się z darowizn. Licencja GPL-3.0-or-later.",
   "settingsPrivacy": "Prywatność",
-  "settingsPrivacyBody": "Serwer spotkań, serwer pośredniczący i serwer STUN Cloudflare widzą twój adres IP, podobnie jak drugie urządzenie przy połączeniu bezpośrednim (chyba że włączony jest tryb prywatności). Żaden z nich nie widzi nazw plików, ich zawartości ani kluczy, a nasze serwery nie prowadzą logów. Pliki trafiają bezpośrednio między urządzeniami, gdy to możliwe, a w przeciwnym razie przez serwer pośredniczący; w obu przypadkach są szyfrowane end-to-end.",
+  "settingsPrivacyBody": "Serwer spotkań, serwer pośredniczący i serwer STUN Cloudflare widzą twój adres IP, podobnie jak drugie urządzenie przy połączeniu bezpośrednim (chyba że włączony jest tryb prywatności). Żaden z nich nie widzi nazw plików, ich zawartości ani kluczy. Nasze serwery same nie prowadzą logów, ale obsługujący je Cloudflare przechowuje próbkę żądań z adresami IP przez co najmniej 31 dni. Pliki trafiają bezpośrednio między urządzeniami, gdy to możliwe, a w przeciwnym razie przez serwer pośredniczący; w obu przypadkach są szyfrowane end-to-end.",
   "privacyMode": "Ukryj mój adres przed drugim urządzeniem",
   "privacyModeHint": "Tryb prywatności: wszystko przechodzi przez serwer pośredniczący, więc drugie urządzenie nigdy nie pozna twojego adresu IP. Działa wolniej, a drugie urządzenie musi używać tego samego serwera pośredniczącego (domyślny to zapewnia).",
   "privacyModeConfirmTitle": "Włączyć tryb prywatności?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Otwórz Autostart",
   "setupBackgroundSkip": "Nie teraz",
   "settingsBackground": "Przesyłanie w tle",
-  "settingsBackgroundOpen": "Ustawienia baterii"
+  "settingsBackgroundOpen": "Ustawienia baterii",
+  "receiveScanQr": "Zeskanuj kod QR",
+  "receiveScanQrHint": "Skieruj aparat na kod QR na ekranie nadawcy.",
+  "receiveCameraDenied": "Nie przyznano dostępu do aparatu. Nadal możesz wpisać lub wkleić kod.",
+  "receiveCameraUnavailable": "Na tym urządzeniu nie ma dostępnego aparatu. Zamiast tego wpisz lub wklej kod.",
+  "receiveWith": "Odbierz przez TotalDrop"
 }

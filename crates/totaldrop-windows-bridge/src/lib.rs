@@ -530,7 +530,7 @@ mod tests {
         let de = WindowsLocalizer::new(["de-DE"], None);
         assert!(de.needs_english("verificationTitle"));
         assert_eq!(
-            de.ui_bundle("0.2.0-beta.5").verification_title,
+            de.ui_bundle("0.2.0-beta.6").verification_title,
             "Verification words"
         );
 

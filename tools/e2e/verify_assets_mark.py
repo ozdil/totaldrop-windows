@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"verify_assets_kose OK (ADR 0030 Beam Drop): {args.out_dir}")
+    print(f"verify_assets_mark OK (ADR 0030 Beam Drop): {args.out_dir}")
     return 0
 
 

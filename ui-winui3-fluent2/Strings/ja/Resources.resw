@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>転送が終わる前に相手が離れました。</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>試行の間隔が短すぎます。少し待ってからやり直してください。</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>TotalDrop サーバーに接続できませんでした。インターネット接続を確認してください。</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>{percent}%</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Accept</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>ほか{count}件</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>カメラへのアクセスが許可されませんでした。コードの入力や貼り付けは引き続き使えます。</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>この端末ではカメラを利用できません。コードを入力するか貼り付けてください。</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>送信者にコードを教えてもらってください。</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>保存先：{folder}</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>QRコードを読み取る</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>送信側の画面にあるQRコードにカメラを向けてください。</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>テキストの受け取りを拒否しました。</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>ファイルを受信</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>TotalDropで受信</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>インターネット経由で使えます。デバイス同士が直接つながらない場合、暗号化された転送はリレーを経由します。リレーは内容を読めません。</value>
@@ -489,7 +513,7 @@
     <value>プライバシー</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>仲介サーバー、リレー、Cloudflare の STUN サーバーにはあなたの IP アドレスが見えます。直接接続した場合は相手のデバイスにも見えます（プライバシーモードがオンの場合を除く）。いずれもファイル名、内容、鍵は見えず、私たちのサーバーはログを残しません。ファイルは可能であればデバイス間で直接、そうでなければリレーを経由して送られます。どちらの場合もエンドツーエンドで暗号化されます。</value>
+    <value>仲介サーバー、リレー、Cloudflare の STUN サーバーにはあなたの IP アドレスが見えます。直接接続した場合は相手のデバイスにも見えます（プライバシーモードがオンの場合を除く）。いずれもファイル名、内容、鍵は見えません。私たちのサーバー自身はログを残しませんが、サーバーを運用する Cloudflare は IP アドレスを含むリクエストのサンプルを少なくとも 31 日間保持します。ファイルは可能であればデバイス間で直接、そうでなければリレーを経由して送られます。どちらの場合もエンドツーエンドで暗号化されます。</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>保存</value>

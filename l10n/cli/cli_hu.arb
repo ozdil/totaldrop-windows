@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Ez a kód nincs használatban: elgépelték, lejárt, vagy már felhasználták. Kérj újat a küldőtől.",
   "cliErrCodeExpired": "A kód lejárt, mielőtt bárki használta volna. Küldd el újra, hogy új kódot kapj.",
   "cliErrBadServer": "A szervercím érvénytelen. wss:// előtaggal kell kezdődnie.",
+  "cliErrRateLimited": "Túl sűrű próbálkozás; várj egy kicsit, majd próbáld újra.",
   "cliErrServer": "Nem sikerült elérni a TotalDrop szervert. Ellenőrizd az internetkapcsolatot.",
   "cliErrConnect": "Nem sikerült kapcsolódni a másik eszközhöz. Ellenőrizd, hogy mindkét eszköz online van-e, és próbáld újra.",
   "cliErrInvalidOffer": "Az ajánlat megszegett egy biztonsági szabályt, ezért el lett utasítva.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "A szöveg hosszabb, mint {size}. Küldd inkább fájlként.",
   "cliDashAlone": "A - szöveget olvas a szabványos bemenetről, és nem keverhető fájlokkal. A - nevű fájlhoz írd ezt: ./-.",
   "cliTypeText": "Írd be a szöveget, majd egy új sorban nyomd meg a Ctrl-D billentyűt.",
-  "cliTypeTextWindows": "Írd be a szöveget, majd egy új sorban nyomd meg a Ctrl-Z, aztán az Enter billentyűt."
+  "cliTypeTextWindows": "Írd be a szöveget, majd egy új sorban nyomd meg a Ctrl-Z, aztán az Enter billentyűt.",
+  "cliHelpRelayDirectory": "Aláírt CBOR közösségi továbbítószerver-jegyzék elérési útja (alapértelmezés szerint kikapcsolva).",
+  "cliHelpRelayDirectoryKey": "Megbízható, 32 bájtos Ed25519 nyilvános kulcs hexadecimális formában (64 karakter; kulcscseréhez ismételhető).",
+  "cliHelpCommunityRelay": "Továbbító szerver azonosítójának kifejezett kiválasztása az ellenőrzött közösségi jegyzékből.",
+  "cliHelpRelayDirectoryMinSequence": "A visszagörgetés ellen elfogadott legkisebb jegyzék-sorszám (alapértelmezett: 0)."
 }

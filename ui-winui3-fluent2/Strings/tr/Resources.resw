@@ -161,6 +161,10 @@
   <data name="errorPeerLeft" xml:space="preserve">
     <value>Karşı taraf gönderim bitmeden ayrıldı.</value>
   </data>
+  <data name="errorRateLimited" xml:space="preserve">
+    <value>Çok sık denendi; biraz bekleyip yeniden deneyin.</value>
+    <comment>The rendezvous server refused because this address sent too many requests. Same text as cliErrRateLimited</comment>
+  </data>
   <data name="errorServer" xml:space="preserve">
     <value>TotalDrop sunucusuna ulaşılamadı. İnternet bağlantınızı kontrol edin.</value>
   </data>
@@ -267,13 +271,21 @@
   </data>
   <data name="progressPercent" xml:space="preserve">
     <value>%{percent}</value>
-    <comment>Transfer progress; use your language's percent style</comment>
+    <comment>Unused since #483 and #491; apps format percents from the region</comment>
   </data>
   <data name="receiveAccept" xml:space="preserve">
     <value>Kabul et</value>
   </data>
   <data name="receiveAndMore" xml:space="preserve">
     <value>ve {count} tane daha</value>
+  </data>
+  <data name="receiveCameraDenied" xml:space="preserve">
+    <value>Kamera izni verilmedi. Kodu yine yazabilir ya da yapıştırabilirsiniz.</value>
+    <comment>Shown on the Receive screen when camera permission is denied (#29)</comment>
+  </data>
+  <data name="receiveCameraUnavailable" xml:space="preserve">
+    <value>Bu cihazda kullanılabilir kamera yok. Bunun yerine kodu yazın ya da yapıştırın.</value>
+    <comment>Shown on the Receive screen when the device has no usable camera (#29)</comment>
   </data>
   <data name="receiveCodeHelp" xml:space="preserve">
     <value>Gönderenden kodunu isteyin.</value>
@@ -331,6 +343,14 @@
   <data name="receiveSaveTo" xml:space="preserve">
     <value>{folder} klasörüne kaydedildi</value>
   </data>
+  <data name="receiveScanQr" xml:space="preserve">
+    <value>QR kodu tara</value>
+    <comment>Receive screen button and camera screen heading for scanning the transfer QR code (#29)</comment>
+  </data>
+  <data name="receiveScanQrHint" xml:space="preserve">
+    <value>Kamerayı gönderenin ekranındaki QR koda tutun.</value>
+    <comment>Instruction shown on the camera QR scanner screen (#29)</comment>
+  </data>
   <data name="receiveTextDeclined" xml:space="preserve">
     <value>Metni reddettiniz.</value>
     <comment>Receive result: the person declined an incoming text</comment>
@@ -349,6 +369,10 @@
   </data>
   <data name="receiveTitle" xml:space="preserve">
     <value>Dosya al</value>
+  </data>
+  <data name="receiveWith" xml:space="preserve">
+    <value>TotalDrop ile al</value>
+    <comment>Android Quick Settings tile that opens the Receive screen directly (#53)</comment>
   </data>
   <data name="sameNetworkNote" xml:space="preserve">
     <value>İnternet üzerinden çalışır. Cihazlar birbirine doğrudan ulaşamazsa şifreli aktarım, içeriği okuyamayan aktarma sunucusundan geçer.</value>
@@ -489,7 +513,7 @@
     <value>Gizlilik</value>
   </data>
   <data name="settingsPrivacyBody" xml:space="preserve">
-    <value>Buluşma sunucusu, aktarma sunucusu ve Cloudflare'in STUN sunucusu IP adresinizi görür; doğrudan bağlandığınızda (gizlilik modu kapalıysa) karşı cihaz da görür. Hiçbiri dosya adlarını, içerikleri ya da anahtarları görmez ve sunucularımız kayıt tutmaz. Dosyalar mümkünse cihazlar arasında doğrudan, değilse aktarma sunucusu üzerinden gider; her iki durumda da uçtan uca şifrelidir.</value>
+    <value>Buluşma sunucusu, aktarma sunucusu ve Cloudflare'in STUN sunucusu IP adresinizi görür; doğrudan bağlandığınızda (gizlilik modu kapalıysa) karşı cihaz da görür. Hiçbiri dosya adlarını, içerikleri ya da anahtarları görmez. Sunucularımız kendileri kayıt tutmaz, ama onları çalıştıran Cloudflare, IP adresleriyle birlikte isteklerden bir örneklemi en az 31 gün saklar. Dosyalar mümkünse cihazlar arasında doğrudan, değilse aktarma sunucusu üzerinden gider; her iki durumda da uçtan uca şifrelidir.</value>
   </data>
   <data name="settingsSave" xml:space="preserve">
     <value>Kaydet</value>

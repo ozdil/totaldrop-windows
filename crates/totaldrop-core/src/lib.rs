@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod path;
 pub mod portmap;
 pub mod relay;
+pub mod relay_directory;
 pub mod rendezvous;
 pub mod secure;
 mod stop;
@@ -528,6 +529,7 @@ impl PreparedSend {
             );
             let (conn, send, recv) =
                 transport::sender_connection(&endpoint, &paths, ACCEPT_TIMEOUT).await?;
+            fallback.watch_closing(conn.remote_address());
             // The receiver meets us on the relay only if it is also its own.
             let shared = shares_relay(&paired.hints, &self.paths);
             let _link = standby(&conn, &paths, link, &fallback, shared);
@@ -543,12 +545,12 @@ impl PreparedSend {
                 false,
             )
             .await?;
-            Ok::<_, Error>((endpoint, conn, chan, _link, mapping))
+            Ok::<_, Error>((endpoint, conn, chan, _link, fallback, mapping))
         };
         // A session that is already up wins over a stop at the same moment:
         // send_files then sees the stop and tells the receiver.
         // The router keeps the port open until the transfer ends.
-        let (endpoint, conn, chan, _link, _mapping) = tokio::select! {
+        let (endpoint, conn, chan, link, fallback, _mapping) = tokio::select! {
             biased;
             r = setup => r?,
             () = stop.stopped() => return Err(Error::Stopped),
@@ -556,7 +558,7 @@ impl PreparedSend {
         events(Event::Connected {
             words: words(chan.verification),
         });
-        let report = transfer::send_files(
+        let report = transfer::send_files_on(
             &conn,
             chan,
             &self.keys,
@@ -564,14 +566,52 @@ impl PreparedSend {
             self.text,
             progress_from(&events),
             &stop,
+            Some(&fallback),
         )
         .await;
-        if report.is_err() {
+        let drained = transfer::peer_closed(&conn);
+        if report.is_err() && !drained {
             // Free the connection at once instead of waiting for it to idle.
             conn.close(0u32.into(), b"failed");
         }
-        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.wait_idle()).await;
+        linger_or_wait(
+            endpoint,
+            link,
+            &fallback,
+            drained,
+            close_wait_limit(&report, Duration::from_secs(5)),
+        )
+        .await;
         report
+    }
+}
+
+/// How long an exiting process ([`portmap::released`]) waits for a lingering
+/// stop endpoint to answer at least one post-drain packet before dropping its
+/// socket and relay link (#512, #555).
+const POST_DRAIN_WAIT: Duration = Duration::from_millis(500);
+
+/// How long an endpoint whose stop notice went unacknowledged stays behind in
+/// the background so a peer whose probe timeout backed off further still gets
+/// `CONNECTION_CLOSE` in long-lived app processes (#512). Returning before
+/// this wait keeps Android and Linux stop UI transitions immediate; if the
+/// process exits meanwhile ([`portmap::released`], #433), the task wakes early
+/// and bounds its remaining wait to [`POST_DRAIN_WAIT`] so a relay link is not
+/// held open for the full 3 seconds (#555).
+const STOP_LINGER: Duration = Duration::from_secs(3);
+
+async fn linger_or_wait(
+    endpoint: quinn::Endpoint,
+    link: Standby,
+    fallback: &path::Fallback,
+    drained: bool,
+    idle_wait: Duration,
+) {
+    if !drained {
+        let _ = tokio::time::timeout(idle_wait, endpoint.wait_idle()).await;
+    }
+    if fallback.lingers() {
+        spawn_stop_linger((endpoint, link), fallback.clone());
     }
 }
 
@@ -621,6 +661,7 @@ pub struct IncomingOffer {
     words: Vec<String>,
     _peer: Certificate,
     _link: Standby,
+    fallback: path::Fallback,
     _mapping: Option<portmap::Mapping>,
 }
 
@@ -652,9 +693,22 @@ impl IncomingOffer {
     /// [`Error::Stopped`]. For a person who leaves while the offer is shown.
     pub async fn stop(mut self) -> Error {
         let id = self.offer.transfer_id();
-        let e = transfer::tell_stopped(&self.conn, &mut self.chan.sealer, &mut self.chan.send, id)
-            .await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
+        let e = transfer::tell_stopped(
+            &self.conn,
+            Some(&self.fallback),
+            &mut self.chan.sealer,
+            &mut self.chan.send,
+            id,
+        )
+        .await;
+        linger_or_wait(
+            self.endpoint,
+            self._link,
+            &self.fallback,
+            transfer::peer_closed(&self.conn),
+            STOP_CLOSE_WAIT,
+        )
+        .await;
         e
     }
 
@@ -683,6 +737,7 @@ impl IncomingOffer {
             pipes,
         );
         let conn = transport::receiver_connection(&endpoint, &paths, CONNECT_TIMEOUT).await?;
+        fallback.watch_closing(conn.remote_address());
         // `relay` is set only when it is the sender's relay too.
         let link = standby(&conn, &paths, link, &fallback, relay.is_some());
         let mut chan = secure::handshake(
@@ -706,6 +761,7 @@ impl IncomingOffer {
             words,
             _peer: paired.peer.clone(),
             _link: link,
+            fallback,
             _mapping: mapping,
         })
     }
@@ -734,17 +790,28 @@ impl IncomingOffer {
         events: Events,
         stop: &Stop,
     ) -> Result<ReceiveReport> {
-        let report = transfer::accept(
+        let report = transfer::accept_on(
             &self.conn,
             self.chan,
             self.offer,
             dest,
             progress_from(&events),
             stop,
+            Some(&self.fallback),
         )
         .await;
-        self.conn.close(0u32.into(), b"done");
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
+        let drained = transfer::peer_closed(&self.conn);
+        if !drained {
+            self.conn.close(0u32.into(), b"done");
+        }
+        linger_or_wait(
+            self.endpoint,
+            self._link,
+            &self.fallback,
+            drained,
+            close_wait_limit(&report, Duration::from_secs(2)),
+        )
+        .await;
         report
     }
 
@@ -757,9 +824,26 @@ impl IncomingOffer {
 
     /// Like [`IncomingOffer::accept_text`], until `stop` is stopped.
     pub async fn accept_text_with(self, stop: &Stop) -> Result<ReceiveReport> {
-        let report = transfer::accept_text(&self.conn, self.chan, self.offer, stop).await;
-        self.conn.close(0u32.into(), b"done");
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
+        let report = transfer::accept_text_on(
+            &self.conn,
+            self.chan,
+            self.offer,
+            stop,
+            Some(&self.fallback),
+        )
+        .await;
+        let drained = transfer::peer_closed(&self.conn);
+        if !drained {
+            self.conn.close(0u32.into(), b"done");
+        }
+        linger_or_wait(
+            self.endpoint,
+            self._link,
+            &self.fallback,
+            drained,
+            close_wait_limit(&report, Duration::from_secs(2)),
+        )
+        .await;
         report
     }
 
@@ -772,11 +856,250 @@ impl IncomingOffer {
     }
 }
 
+/// How long [`linger_or_wait`] keeps an actively closing endpoint alive after
+/// [`Error::Stopped`] when the peer did not already close during
+/// `tell_stopped`'s `STOP_NOTICE` wait (#654). Long enough for the locally
+/// generated `CONNECTION_CLOSE` datagram to leave the socket or relay link
+/// (#512) without stacking another full 2 s–5 s drain timeout on top of
+/// `STOP_NOTICE`.
+const STOP_CLOSE_WAIT: Duration = Duration::from_millis(350);
+
+/// Drain limit for [`linger_or_wait`]: uses [`STOP_CLOSE_WAIT`] after an
+/// explicit [`Error::Stopped`] (where `tell_stopped` already ran its own
+/// `STOP_NOTICE` wait and closed the connection), and `normal` otherwise (#654).
+fn close_wait_limit<T>(report: &Result<T>, normal: Duration) -> Duration {
+    if matches!(report, Err(Error::Stopped)) {
+        STOP_CLOSE_WAIT
+    } else {
+        normal
+    }
+}
+
+/// Wait up to `limit` for `endpoint` to finish closing, unless the peer
+/// already closed the connection (`drained`): then the endpoint is only in
+/// QUIC's passive `3 * PTO` draining state and needs no outgoing packet,
+/// whereas when `drained` is `false` the endpoint and relay link must stay
+/// alive to transmit `CONNECTION_CLOSE` (#359, #512).
+#[cfg(test)]
+async fn finish_endpoint(endpoint: quinn::Endpoint, drained: bool, limit: Duration) {
+    if !drained {
+        let _ = tokio::time::timeout(limit, endpoint.wait_idle()).await;
+    }
+}
+
+#[derive(Default)]
+struct LingerSlot {
+    exiting_flag: std::sync::atomic::AtomicBool,
+    exiting: tokio::sync::Notify,
+    done_flag: std::sync::atomic::AtomicBool,
+    done: tokio::sync::Notify,
+}
+
+type LingerSlots = std::sync::Mutex<Vec<std::sync::Weak<LingerSlot>>>;
+
+static LINGERING: LingerSlots = std::sync::Mutex::new(Vec::new());
+
+fn spawn_stop_linger<K: Send + 'static>(keep: K, fallback: path::Fallback) {
+    spawn_stop_linger_in(&LINGERING, keep, fallback);
+}
+
+fn spawn_stop_linger_in<K: Send + 'static>(slots: &LingerSlots, keep: K, fallback: path::Fallback) {
+    struct DoneGuard(Arc<LingerSlot>);
+    impl Drop for DoneGuard {
+        fn drop(&mut self) {
+            self.0
+                .done_flag
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.0.done.notify_waiters();
+        }
+    }
+
+    let start = tokio::time::Instant::now();
+    let deadline = start.checked_add(STOP_LINGER).unwrap_or(start);
+    let slot = Arc::new(LingerSlot::default());
+    if let Ok(mut list) = slots.lock() {
+        list.retain(|w| {
+            w.upgrade()
+                .is_some_and(|s| !s.done_flag.load(std::sync::atomic::Ordering::Acquire))
+        });
+        list.push(Arc::downgrade(&slot));
+    }
+    let guard = DoneGuard(slot.clone());
+    tokio::spawn(async move {
+        let _done = guard;
+        let keep = keep;
+        let notified = slot.exiting.notified();
+        tokio::pin!(notified);
+        // Register before checking, so an exit signal in between is not missed.
+        notified.as_mut().enable();
+        if !slot.exiting_flag.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => {
+                    drop(keep);
+                    return;
+                }
+                () = notified => {}
+            }
+        }
+        let now = tokio::time::Instant::now();
+        let grace = now
+            .checked_add(POST_DRAIN_WAIT)
+            .unwrap_or(now)
+            .min(deadline);
+        let _ = tokio::time::timeout_at(grace, fallback.answered()).await;
+        drop(keep);
+    });
+}
+
+/// Wake any detached `STOP_LINGER` tasks on process shutdown
+/// ([`portmap::released`], #433, #555) so each bounds its remaining wait to
+/// [`POST_DRAIN_WAIT`] (clamped to its original [`STOP_LINGER`] deadline, or
+/// returning at once when a post-drain packet has already been answered) and
+/// drops `(endpoint, link)` cleanly instead of holding a relay link open for
+/// [`STOP_LINGER`].
+pub(crate) async fn finish_lingering_stops() {
+    finish_lingering_stops_in(&LINGERING).await;
+}
+
+async fn finish_lingering_stops_in(slots: &LingerSlots) {
+    let active: Vec<Arc<LingerSlot>> = match slots.lock() {
+        Ok(mut list) => {
+            let mut active = Vec::with_capacity(list.len());
+            list.retain(|w| match w.upgrade() {
+                Some(s) if !s.done_flag.load(std::sync::atomic::Ordering::Acquire) => {
+                    active.push(s);
+                    true
+                }
+                _ => false,
+            });
+            active
+        }
+        Err(_) => return,
+    };
+    for slot in &active {
+        slot.exiting_flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        slot.exiting.notify_waiters();
+    }
+    for slot in active {
+        loop {
+            let notified = slot.done.notified();
+            tokio::pin!(notified);
+            // Register before checking, so a completion in between is not missed.
+            notified.as_mut().enable();
+            if slot.done_flag.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
+    }
+    if let Ok(mut list) = slots.lock() {
+        list.retain(|w| {
+            w.upgrade()
+                .is_some_and(|s| !s.done_flag.load(std::sync::atomic::Ordering::Acquire))
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_linger_does_not_delay_caller_and_closes_on_release() {
+        struct TrackDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for TrackDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let make_fb = || {
+            let peer: SocketAddr = "192.0.2.50:5000".parse().unwrap();
+            let tokens = path::ResetTokens::new().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let fb = path::Fallback::with_reset_tokens(tx, Some(tokens));
+            fb.arm_closing(peer);
+            assert!(fb.lingers());
+            fb
+        };
+
+        let slots = LingerSlots::new(Vec::new());
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let start = tokio::time::Instant::now();
+        spawn_stop_linger_in(&slots, TrackDrop(dropped.clone()), make_fb());
+        // Spawning the linger task adds zero inline wait for Android/Linux UI.
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Concurrent `finish_lingering_stops_in` callers both observe active
+        // slots until `keep` is dropped at `POST_DRAIN_WAIT` (500 ms).
+        tokio::join!(
+            finish_lingering_stops_in(&slots),
+            finish_lingering_stops_in(&slots),
+        );
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(start.elapsed(), POST_DRAIN_WAIT);
+
+        // Waking near the end of `STOP_LINGER` (e.g. at 2.9 s) clamps the
+        // shutdown grace to the original 3.0 s deadline instead of extending
+        // total lifetime to 3.4 s.
+        let late_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let late_start = tokio::time::Instant::now();
+        spawn_stop_linger_in(&slots, TrackDrop(late_dropped.clone()), make_fb());
+        tokio::time::sleep(Duration::from_millis(2900)).await;
+        assert!(!late_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        finish_lingering_stops_in(&slots).await;
+        assert!(late_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(late_start.elapsed(), STOP_LINGER);
+    }
+
+    #[test]
+    fn finish_lingering_stops_does_not_lose_concurrent_wakeup() {
+        let rt_main = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let slots = LingerSlots::new(Vec::new());
+        for _ in 0..200 {
+            let slot = Arc::new(LingerSlot::default());
+            slots.lock().unwrap().push(Arc::downgrade(&slot));
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker_slot = Arc::clone(&slot);
+            let worker_barrier = Arc::clone(&barrier);
+            let worker = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let notified = worker_slot.exiting.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    worker_barrier.wait();
+                    if !worker_slot
+                        .exiting_flag
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        notified.await;
+                    }
+                    worker_slot
+                        .done_flag
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    worker_slot.done.notify_waiters();
+                });
+            });
+            barrier.wait();
+            rt_main.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), finish_lingering_stops_in(&slots))
+                    .await
+                    .expect("finish_lingering_stops_in lost a done/exiting notify_waiters() wakeup")
+            });
+            worker.join().unwrap();
+        }
+    }
 
     fn hints(relay: Option<&str>) -> Hints {
         Hints {
@@ -1043,6 +1366,218 @@ mod tests {
                 &unsafe_relay
             )
             .is_err()
+        );
+    }
+
+    async fn delayed_endpoints(
+        one_way: Duration,
+    ) -> (
+        quinn::Endpoint,
+        quinn::Connection,
+        secure::SecureChannel,
+        quinn::Endpoint,
+        quinn::Connection,
+        secure::SecureChannel,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::net::{SocketAddr, UdpSocket};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (ka, kb) = (
+            transport::EndpointKey::generate().unwrap(),
+            transport::EndpointKey::generate().unwrap(),
+        );
+        let sa = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let sb = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let (sender_ep, pa, _) = transport::endpoint(sa, &ka, &kb.public()).unwrap();
+        let (receiver_ep, pb, _) = transport::endpoint(sb, &kb, &ka.public()).unwrap();
+        let silent = Arc::new(AtomicBool::new(false));
+        let forward = |mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+                       tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+                       silent: Arc<AtomicBool>| {
+            let (q_tx, mut q_rx) =
+                tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+            tokio::spawn(async move {
+                while let Some(d) = rx.recv().await {
+                    if !silent.load(Ordering::SeqCst) {
+                        let due = tokio::time::Instant::now().checked_add(one_way).unwrap();
+                        let _ = q_tx.send((due, d));
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                while let Some((due, d)) = q_rx.recv().await {
+                    tokio::time::sleep_until(due).await;
+                    let _ = tx.send(d).await;
+                }
+            });
+        };
+        forward(pa.outgoing, pb.incoming, Arc::clone(&silent));
+        forward(pb.outgoing, pa.incoming, Arc::clone(&silent));
+
+        let gate = relay::Gate::default();
+        gate.open();
+        let paths = transport::Paths {
+            direct: Vec::new(),
+            relay: Some(gate),
+            relay_only: true,
+        };
+        let (sk, rk) = (
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+        );
+        let (sc, rc) = (
+            pairing::issue_certificate(&sk),
+            pairing::issue_certificate(&rk),
+        );
+        let input = |keys, peer| secure::HandshakeInput {
+            keys,
+            peer,
+            psk: [6; 32],
+            mailbox_id: [8; 16],
+        };
+        let wait = Duration::from_secs(10);
+        let recv_side = async {
+            let conn = transport::receiver_connection(&receiver_ep, &paths, wait)
+                .await
+                .unwrap();
+            let (send, recv) = conn.open_bi().await.unwrap();
+            let chan = secure::handshake_on(send, recv, input(&rk, &sc), true)
+                .await
+                .unwrap();
+            (conn, chan)
+        };
+        let send_side = async {
+            let (conn, send, recv) = transport::sender_connection(&sender_ep, &paths, wait)
+                .await
+                .unwrap();
+            let chan = secure::handshake_on(send, recv, input(&sk, &rc), false)
+                .await
+                .unwrap();
+            (conn, chan)
+        };
+        let ((rconn, rchan), (sconn, schan)) = tokio::join!(recv_side, send_side);
+        (sender_ep, sconn, schan, receiver_ep, rconn, rchan, silent)
+    }
+
+    /// #359: once the peer acknowledges `cancel` and closes the connection,
+    /// `finish_endpoint` skips QUIC's passive `3 * PTO` draining wait so
+    /// stopping ends well within Linux's 1.5 s window-close budget.
+    #[tokio::test]
+    async fn acknowledged_stop_skips_passive_draining_wait() {
+        let (sender_ep, sconn, mut schan, receiver_ep, rconn, mut rchan, _) =
+            delayed_endpoints(Duration::from_millis(120)).await;
+        let peer = tokio::spawn(async move {
+            let msg = crate::framing::read_frame(&mut rchan.recv, 64 * 1024)
+                .await
+                .unwrap()
+                .unwrap();
+            let plain = rchan.opener.open(&msg).unwrap();
+            let ctl = totaldrop_proto::wire::Control::decode(&plain).unwrap();
+            assert!(
+                matches!(ctl, totaldrop_proto::wire::Control::Cancel { ref reason, .. } if reason == "stopped")
+            );
+            rconn.close(0u32.into(), b"done");
+            let _ = tokio::time::timeout(Duration::from_secs(2), receiver_ep.wait_idle()).await;
+        });
+
+        let err =
+            transfer::tell_stopped(&sconn, None, &mut schan.sealer, &mut schan.send, [1; 16]).await;
+        assert!(matches!(err, Error::Stopped));
+        assert!(
+            transfer::peer_closed(&sconn),
+            "peer's CONNECTION_CLOSE put sender into passive draining"
+        );
+        let drain_started = tokio::time::Instant::now();
+        finish_endpoint(
+            sender_ep,
+            transfer::peer_closed(&sconn),
+            Duration::from_secs(5),
+        )
+        .await;
+        let elapsed = drain_started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "passive draining still waited {elapsed:?}"
+        );
+        peer.abort();
+    }
+
+    /// #359, #512: when the peer is silent and never sends `CONNECTION_CLOSE`,
+    /// `peer_closed` is `false` (`LocallyClosed`), so `finish_endpoint` keeps
+    /// the endpoint alive for `wait_idle` up to `limit` instead of dropping it
+    /// early before `CONNECTION_CLOSE` can leave.
+    #[tokio::test]
+    async fn silent_peer_keeps_endpoint_waiting_in_closing_state() {
+        let (sender_ep, sconn, mut schan, _receiver_ep, _rconn, _rchan, silent) =
+            delayed_endpoints(Duration::from_millis(120)).await;
+        silent.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let err =
+            transfer::tell_stopped(&sconn, None, &mut schan.sealer, &mut schan.send, [2; 16]).await;
+        assert!(matches!(err, Error::Stopped));
+        assert!(
+            !transfer::peer_closed(&sconn),
+            "local close after timeout must not look peer-closed"
+        );
+        let limit = Duration::from_millis(350);
+        let wait_started = tokio::time::Instant::now();
+        finish_endpoint(sender_ep, transfer::peer_closed(&sconn), limit).await;
+        let elapsed = wait_started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(300),
+            "finish_endpoint skipped wait_idle early ({elapsed:?}) while actively closing"
+        );
+    }
+
+    /// #654: after `Error::Stopped`, `close_wait_limit` bounds the post-stop
+    /// endpoint flush to `STOP_CLOSE_WAIT` rather than stacking another full
+    /// 2 s–5 s drain timeout on top of `STOP_NOTICE`, while normal completion
+    /// and non-stop errors keep their full drain limits.
+    #[tokio::test]
+    async fn stopped_close_wait_caps_silent_peer_drain_without_skipping_flush() {
+        let sender_normal = Duration::from_secs(5);
+        let receiver_normal = Duration::from_secs(2);
+        assert_eq!(
+            close_wait_limit(&Ok::<(), Error>(()), sender_normal),
+            sender_normal
+        );
+        assert_eq!(
+            close_wait_limit(
+                &Err::<(), Error>(Error::Cancelled("stopped".into())),
+                receiver_normal
+            ),
+            receiver_normal
+        );
+        assert_eq!(
+            close_wait_limit(&Err::<(), Error>(Error::Stopped), sender_normal),
+            STOP_CLOSE_WAIT
+        );
+        assert_eq!(
+            close_wait_limit(&Err::<(), Error>(Error::Stopped), receiver_normal),
+            STOP_CLOSE_WAIT
+        );
+
+        let (sender_ep, sconn, mut schan, _receiver_ep, _rconn, _rchan, silent) =
+            delayed_endpoints(Duration::from_millis(120)).await;
+        silent.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let err =
+            transfer::tell_stopped(&sconn, None, &mut schan.sealer, &mut schan.send, [3; 16]).await;
+        assert!(matches!(err, Error::Stopped));
+        let report: Result<()> = Err(err);
+        let wait_started = tokio::time::Instant::now();
+        finish_endpoint(
+            sender_ep,
+            transfer::peer_closed(&sconn),
+            close_wait_limit(&report, sender_normal),
+        )
+        .await;
+        let elapsed = wait_started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(1),
+            "post-stop flush wait should stay near STOP_CLOSE_WAIT ({STOP_CLOSE_WAIT:?}), got {elapsed:?}"
         );
     }
 }

@@ -33,6 +33,7 @@
   "cliErrCodeNotInUse": "Ce code n'est pas utilisé : il a été mal saisi, a expiré ou a déjà servi. Demandez-en un nouveau à l'expéditeur.",
   "cliErrCodeExpired": "Le code a expiré avant que quelqu'un ne l'utilise. Envoyez à nouveau pour obtenir un nouveau code.",
   "cliErrBadServer": "L'adresse du serveur n'est pas valide. Elle doit commencer par wss://.",
+  "cliErrRateLimited": "Trop de tentatives rapprochées ; patientez un instant puis réessayez.",
   "cliErrServer": "Impossible de joindre le serveur TotalDrop. Vérifiez votre connexion Internet.",
   "cliErrConnect": "Impossible de se connecter à l'autre appareil. Vérifiez que les deux appareils sont en ligne et réessayez.",
   "cliErrInvalidOffer": "L'offre enfreignait une règle de sécurité, elle a donc été refusée.",
@@ -71,5 +72,9 @@
   "cliTextTooLong": "Le texte dépasse {size}. Envoyez-le plutôt comme fichier.",
   "cliDashAlone": "- lit un texte depuis l'entrée standard et ne peut pas être mélangé avec des fichiers. Pour un fichier nommé -, écrivez ./-.",
   "cliTypeText": "Tapez le texte, puis appuyez sur Ctrl-D sur une nouvelle ligne.",
-  "cliTypeTextWindows": "Tapez le texte, puis appuyez sur Ctrl-Z et Entrée sur une nouvelle ligne."
+  "cliTypeTextWindows": "Tapez le texte, puis appuyez sur Ctrl-Z et Entrée sur une nouvelle ligne.",
+  "cliHelpRelayDirectory": "Chemin vers un annuaire CBOR signé de serveurs relais communautaires (désactivé par défaut).",
+  "cliHelpRelayDirectoryKey": "Clé publique Ed25519 de 32 octets de confiance en hexadécimal (64 caractères ; répétable pour la rotation des clés).",
+  "cliHelpCommunityRelay": "Choisir explicitement un identifiant de serveur relais dans l'annuaire communautaire vérifié.",
+  "cliHelpRelayDirectoryMinSequence": "Numéro de séquence minimal accepté pour l'annuaire contre le retour en arrière (par défaut : 0)."
 }

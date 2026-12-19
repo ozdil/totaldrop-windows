@@ -4,7 +4,7 @@
 //! The transfer protocol (spec section 8): offer, accept, encrypted chunks
 //! on data streams, verification and atomic placement.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,8 +25,15 @@ use crate::secure::{SecureChannel, recv_control, send_control};
 use crate::stop::Stop;
 use totaldrop_crypto::channel::Sealer;
 
-/// How long a receiver waits with no data arriving at all.
+/// How long a sender or receiver waits with no progress or control activity.
 const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the receiver waits for the sender's initial offer after handshake (#767).
+const OFFER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the sender waits for in-flight stream tasks to close after all
+/// entries have been confirmed (#767).
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the sender waits for the receiver to accept or decline.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -64,27 +71,73 @@ fn lower_bound(confirmed: u64, handed_over: u64) -> u64 {
     confirmed.max(handed_over.saturating_sub(MAX_IN_FLIGHT))
 }
 
+/// Whether the other side already closed `conn`, leaving our endpoint in
+/// QUIC's passive draining state rather than actively closing.
+pub(crate) fn peer_closed(conn: &quinn::Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(
+            quinn::ConnectionError::ApplicationClosed(_)
+                | quinn::ConnectionError::ConnectionClosed(_)
+        )
+    )
+}
+
+/// Write `notice` and wait until the peer acknowledges our FIN (`Ok(None)`) or
+/// ends the stream with `STOP_SENDING` (`Ok(Some(_))` or `WriteError::Stopped`),
+/// returning `true` when the peer already heard or ended the stream (#555).
+async fn send_stop_notice(
+    sealer: &mut Sealer,
+    send: &mut quinn::SendStream,
+    notice: &Control,
+) -> bool {
+    let Ok(ct) = sealer.seal(&notice.encode()) else {
+        return false;
+    };
+    let mut buf = totaldrop_proto::wire::encode_length(ct.len());
+    buf.extend_from_slice(&ct);
+    match send.write_all(&buf).await {
+        Ok(()) => {
+            let _ = send.finish();
+            send.stopped().await.is_ok()
+        }
+        Err(quinn::WriteError::Stopped(_)) => true,
+        Err(_) => false,
+    }
+}
+
 /// Tell the other side this one stopped, best effort and briefly, and close
-/// the connection. Returns the error the stopped side reports.
+/// the connection unless the peer already closed it. Returns the error the
+/// stopped side reports.
 pub(crate) async fn tell_stopped(
     conn: &quinn::Connection,
+    fallback: Option<&crate::path::Fallback>,
     sealer: &mut Sealer,
     send: &mut quinn::SendStream,
     transfer_id: [u8; 16],
 ) -> Error {
+    if let Some(fallback) = fallback {
+        fallback.watch_closing(conn.remote_address());
+    }
     let notice = Control::Cancel {
         transfer_id,
         reason: "stopped".into(),
     };
-    let _ = tokio::time::timeout(STOP_NOTICE, async {
-        send_control(sealer, send, &notice).await?;
-        let _ = send.finish();
-        // Give the message a moment to leave before the connection closes.
-        let _ = send.stopped().await;
-        Ok::<_, Error>(())
-    })
-    .await;
-    conn.close(0u32.into(), b"stopped");
+    let heard = matches!(
+        tokio::time::timeout(STOP_NOTICE, async {
+            let heard = send_stop_notice(sealer, send, &notice).await;
+            if heard {
+                // Let the peer's close arrive so passive draining can be skipped.
+                let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+            }
+            heard
+        })
+        .await,
+        Ok(true)
+    );
+    if !peer_closed(conn) {
+        crate::transport::close_stopped(conn, fallback, !heard);
+    }
     Error::Stopped
 }
 
@@ -125,14 +178,29 @@ fn control_ended(conn: &quinn::Connection) -> Error {
 }
 
 /// After a data stream failed, give the other side's cancel a moment to
-/// arrive on the control stream: it may explain the failure.
-async fn cancel_or(err: Error, ctl: &mut mpsc::Receiver<Result<Control>>) -> Error {
+/// arrive on the control stream: it may explain the failure. If a
+/// `"stopped"` connection close overtook the cancel frame, `ctl` or `conn`
+/// carries that too.
+async fn cancel_or(
+    err: Error,
+    ctl: &mut mpsc::Receiver<Result<Control>>,
+    conn: &quinn::Connection,
+) -> Error {
+    if matches!(err, Error::Cancelled(_)) {
+        return err;
+    }
     let wait = async {
         // Messages already on the way (an entry_done) may come first.
         while let Some(msg) = ctl.recv().await {
-            if let Ok(Control::Cancel { reason, .. }) = msg {
-                return Some(reason);
+            match msg {
+                Ok(Control::Cancel { reason, .. }) | Err(Error::Cancelled(reason)) => {
+                    return Some(reason);
+                }
+                _ => {}
             }
+        }
+        if let Error::Cancelled(reason) = control_ended(conn) {
+            return Some(reason);
         }
         None
     };
@@ -151,33 +219,354 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Shared cleanup state for an active `accept` call (#528).
+///
+/// Locking `ReceiveState` serializes `.part` creation, final placement, and
+/// abort-time cleanup so an aborted `accept` task synchronously removes every
+/// active `.part` file and empty created folder before its stack frame
+/// finishes dropping, and no running stream or blocking placement task can
+/// create or place a file afterwards.
+#[derive(Default)]
+struct ReceiveState {
+    abandoned: bool,
+    cleaned: bool,
+    parts: HashSet<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl ReceiveState {
+    fn clean_now(&mut self) {
+        self.abandoned = true;
+        self.cleaned = true;
+        for part in self.parts.drain() {
+            let _ = std::fs::remove_file(&part);
+        }
+        let dirs = std::mem::take(&mut self.dirs);
+        // Retry briefly on transient Windows delete-pending / AV locks
+        // so empty created folders are not left behind (#92).
+        remove_created_dirs(&dirs);
+    }
+}
+
+/// Coordinates lock-free abandon checks in chunk loops (#651) with
+/// mutex-serialized `.part` creation, placement, and abort cleanup (#528).
+#[derive(Default)]
+struct ReceiveShared {
+    abandoned: std::sync::atomic::AtomicBool,
+    inner: std::sync::Mutex<ReceiveState>,
+}
+
+impl ReceiveShared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReceiveState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    fn abandon(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        self.lock().abandoned = true;
+    }
+
+    fn clean_now(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        self.lock().clean_now();
+    }
+}
+
 /// A partial file that is removed unless it was placed. Dropping it (an
-/// error, a stop, an aborted task) removes the file.
+/// error, a stop, an aborted task) schedules removal through `gate` on a
+/// tracked blocking task when available so the async executor never blocks on
+/// `remove_file` and `PlacementGate::shutdown` awaits every unlink before
+/// created directories are removed, while keeping `path` registered in
+/// `state.parts` until unlinked so `ReceiveCleanup::drop` still removes it
+/// synchronously if `accept` itself is aborted (#528).
 struct PartFile {
     path: PathBuf,
+    state: Arc<ReceiveShared>,
     keep: bool,
+    gate: Option<Arc<PlacementGate>>,
 }
 
 impl Drop for PartFile {
     fn drop(&mut self) {
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
         if !self.keep {
-            let _ = std::fs::remove_file(&self.path);
+            if let Some(gate) = self.gate.take() {
+                gate.spawn_unlink(path, Arc::clone(&self.state));
+            } else {
+                let mut st = self.state.lock();
+                let _ = std::fs::remove_file(&path);
+                st.parts.remove(&path);
+            }
+        } else {
+            self.state.lock().parts.remove(&path);
         }
     }
 }
 
-/// Directories this transfer created. Unless the transfer finishes, the
-/// empty ones are removed again, deepest first; anything with content stays.
-struct CreatedDirs {
-    dirs: Vec<PathBuf>,
+/// Directories and active `.part` files belonging to one `accept` call (#528).
+/// Unless the transfer finishes, dropping it halts placement, marks the
+/// receive abandoned, removes every unplaced `.part` file first, and then
+/// removes empty created folders deepest first; folders holding already-placed
+/// whole files stay.
+struct ReceiveCleanup {
+    state: Arc<ReceiveShared>,
+    gate: Option<Arc<PlacementGate>>,
     keep: bool,
 }
 
-impl Drop for CreatedDirs {
+impl ReceiveCleanup {
+    fn new(state: Arc<ReceiveShared>) -> Self {
+        Self {
+            state,
+            gate: None,
+            keep: false,
+        }
+    }
+
+    fn with_gate(state: Arc<ReceiveShared>, gate: Arc<PlacementGate>) -> Self {
+        Self {
+            state,
+            gate: Some(gate),
+            keep: false,
+        }
+    }
+
+    fn abandon(&self) {
+        if let Some(gate) = &self.gate {
+            gate.signal_halt();
+        }
+        self.state.abandon();
+    }
+
+    /// Run failure/stop cleanup on a blocking thread so removing many created
+    /// directories does not stall an async worker (#455). Keeps `self.keep`
+    /// false until the blocking pass finishes so aborting `accept` mid-await
+    /// still cleans synchronously in `Drop` (#528).
+    async fn clean_blocking(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.signal_halt();
+        }
+        let needs_work = {
+            self.state.abandoned.store(true, Ordering::SeqCst);
+            let mut st = self.state.lock();
+            st.abandoned = true;
+            !st.parts.is_empty() || !st.dirs.is_empty()
+        };
+        if needs_work {
+            let state = Arc::clone(&self.state);
+            let _ = tokio::task::spawn_blocking(move || {
+                state.clean_now();
+            })
+            .await;
+        }
+        self.keep = true;
+    }
+}
+
+impl Drop for ReceiveCleanup {
     fn drop(&mut self) {
         if !self.keep {
-            for dir in self.dirs.iter().rev() {
-                let _ = std::fs::remove_dir(dir);
+            if let Some(gate) = &self.gate {
+                gate.signal_halt();
+            }
+            self.state.clean_now();
+        }
+    }
+}
+
+type PlacementHook = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
+/// Coordinates blocking file placements and `.part` unlinks with stopping or
+/// aborting a receive:
+/// - normal placements check `halted` via an atomic load without acquiring any
+///   blocking lock, so all `PARALLEL_STREAMS` streams place files concurrently;
+/// - once `stop` fires or `signal_halt` runs, no new placement may begin;
+/// - every placement and `.part` unlink `JoinHandle` is tracked (pruning
+///   finished handles via `retain(|h| !h.is_finished())`), and `shutdown`
+///   awaits all of them before `accept` removes created directories or returns.
+struct PlacementGate {
+    halted: std::sync::atomic::AtomicBool,
+    tasks: std::sync::Mutex<PlacementTasks>,
+    hook: Option<PlacementHook>,
+}
+
+struct PlacementTasks {
+    closed: bool,
+    handles: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl PlacementGate {
+    fn new(hook: Option<PlacementHook>) -> Self {
+        Self {
+            halted: std::sync::atomic::AtomicBool::new(false),
+            tasks: std::sync::Mutex::new(PlacementTasks {
+                closed: false,
+                handles: Vec::new(),
+            }),
+            hook,
+        }
+    }
+
+    fn signal_halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.closed = true;
+        }
+    }
+
+    fn is_halted(&self) -> bool {
+        self.halted.load(Ordering::SeqCst)
+    }
+
+    fn spawn_unlink(&self, path: PathBuf, state: Arc<ReceiveShared>) {
+        if let Ok(rt) = tokio::runtime::Handle::try_current()
+            && let Ok(mut tasks) = self.tasks.lock()
+        {
+            tasks.handles.retain(|h| !h.is_finished());
+            tasks.handles.push(rt.spawn_blocking(move || {
+                let mut st = state.lock();
+                let _ = std::fs::remove_file(&path);
+                st.parts.remove(&path);
+            }));
+            return;
+        }
+        let mut st = state.lock();
+        let _ = std::fs::remove_file(&path);
+        st.parts.remove(&path);
+    }
+
+    async fn cleanup_part(&self, mut part: PartFile) {
+        if part.keep {
+            return;
+        }
+        part.keep = true;
+        part.gate = None;
+        let path = std::mem::take(&mut part.path);
+        let state = Arc::clone(&part.state);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let rx_opt = match self.tasks.lock() {
+            Ok(mut tasks) => {
+                tasks.handles.retain(|h| !h.is_finished());
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tasks.handles.push(tokio::task::spawn_blocking(move || {
+                    let mut st = state.lock();
+                    let _ = std::fs::remove_file(&path);
+                    st.parts.remove(&path);
+                    let _ = tx.send(());
+                }));
+                Some(rx)
+            }
+            Err(_) => {
+                let mut st = state.lock();
+                let _ = std::fs::remove_file(&path);
+                st.parts.remove(&path);
+                None
+            }
+        };
+        if let Some(rx) = rx_opt {
+            let _ = rx.await;
+        }
+    }
+
+    async fn place_part(
+        self: &Arc<Self>,
+        stop: &Stop,
+        part: PartFile,
+        dir: PathBuf,
+        name: String,
+    ) -> Result<PathBuf> {
+        match self.try_spawn_part(stop, part, dir, name)? {
+            Ok(rx) => rx
+                .await
+                .map_err(|_| Error::Protocol("placement task failed"))?,
+            Err(unplaced) => {
+                self.cleanup_part(unplaced).await;
+                Err(Error::Stopped)
+            }
+        }
+    }
+
+    fn try_spawn_part(
+        self: &Arc<Self>,
+        stop: &Stop,
+        mut part: PartFile,
+        dir: PathBuf,
+        name: String,
+    ) -> Result<core::result::Result<tokio::sync::oneshot::Receiver<Result<PathBuf>>, PartFile>>
+    {
+        if self.halted.load(Ordering::SeqCst) || stop.is_stopped() || part.state.is_abandoned() {
+            return Ok(Err(part));
+        }
+        let mut tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| Error::Protocol("internal lock"))?;
+        if tasks.closed
+            || self.halted.load(Ordering::SeqCst)
+            || stop.is_stopped()
+            || part.state.is_abandoned()
+        {
+            return Ok(Err(part));
+        }
+        tasks.handles.retain(|h| !h.is_finished());
+        part.gate = None;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let gate = Arc::clone(self);
+        let stop_check = stop.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            // Run any test hook before taking `state.lock()` so concurrent
+            // placements never deadlock against abort cleanup (#528, #613).
+            let pre = if gate.halted.load(Ordering::SeqCst)
+                || stop_check.is_stopped()
+                || part.state.is_abandoned()
+            {
+                Err(Error::Stopped)
+            } else if let Some(hook) = &gate.hook {
+                hook()
+            } else {
+                Ok(())
+            };
+            let res = pre.and_then(|()| {
+                let mut st = part.state.lock();
+                if st.cleaned {
+                    return Err(Error::Stopped);
+                }
+                let r = place_no_clobber(&part.path, &dir, &name);
+                if r.is_ok() && !part.path.exists() {
+                    st.parts.remove(&part.path);
+                    part.keep = true;
+                }
+                r
+            });
+            drop(part);
+            let _ = tx.send(res);
+        });
+        tasks.handles.push(handle);
+        Ok(Ok(rx))
+    }
+
+    async fn shutdown(&self) {
+        loop {
+            let handles = match self.tasks.lock() {
+                Ok(mut tasks) => std::mem::take(&mut tasks.handles),
+                Err(_) => Vec::new(),
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
             }
         }
     }
@@ -358,6 +747,7 @@ fn check_entries<'a>(entries: impl Iterator<Item = &'a Entry>) -> Result<Vec<Saf
     let mut safe = Vec::new();
     let mut keys = HashSet::new();
     let mut file_keys = HashSet::new();
+    let mut dir_spellings: HashMap<String, String> = HashMap::new();
     for e in entries {
         let p = validate_path(&e.path)
             .map_err(|err| Error::InvalidOffer(format!("unsafe path {:?}: {err:?}", e.path)))?;
@@ -370,22 +760,43 @@ fn check_entries<'a>(entries: impl Iterator<Item = &'a Entry>) -> Result<Vec<Saf
         }
         if e.kind == EntryKind::File {
             file_keys.insert(key);
+        } else {
+            let spelling = p.segments().join("/");
+            if let Some(prev) = dir_spellings.insert(key, spelling.clone())
+                && prev != spelling
+            {
+                return Err(Error::InvalidOffer(format!(
+                    "two directories differ only in case: {:?}",
+                    e.path
+                )));
+            }
         }
         safe.push(p);
     }
-    // No entry may sit beneath a file.
+    // No entry may sit beneath a file, and no two entries may disagree on
+    // the casing of an intermediate directory prefix (#767).
     for p in &safe {
         let segs = p.segments();
         for n in 1..segs.len() {
-            let parent = segs
-                .get(..n)
-                .unwrap_or_default()
+            let prefix = segs.get(..n).unwrap_or_default();
+            let parent = prefix
                 .iter()
                 .map(|s| s.to_lowercase())
                 .collect::<Vec<_>>()
                 .join("/");
             if file_keys.contains(&parent) {
                 return Err(Error::InvalidOffer("an entry is inside a file".into()));
+            }
+            let spelling = prefix.join("/");
+            if let Some(prev) = dir_spellings.get(&parent) {
+                if prev != &spelling {
+                    return Err(Error::InvalidOffer(format!(
+                        "two directories differ only in case: {:?}",
+                        p.segments()
+                    )));
+                }
+            } else {
+                dir_spellings.insert(parent, spelling);
             }
         }
     }
@@ -517,14 +928,38 @@ pub struct SendReport {
 /// Offer `entries` and send them over an established session.
 pub async fn send_files(
     conn: &quinn::Connection,
-    mut chan: SecureChannel,
+    chan: SecureChannel,
     keys: &DeviceKeys,
     entries: Vec<SourceEntry>,
     text: bool,
     progress: Progress,
     stop: &Stop,
 ) -> Result<SendReport> {
+    send_files_on(conn, chan, keys, entries, text, progress, stop, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_files_on(
+    conn: &quinn::Connection,
+    mut chan: SecureChannel,
+    keys: &DeviceKeys,
+    entries: Vec<SourceEntry>,
+    text: bool,
+    progress: Progress,
+    stop: &Stop,
+    fallback: Option<&crate::path::Fallback>,
+) -> Result<SendReport> {
     let transfer_id = totaldrop_crypto::new_transfer_id()?;
+    if stop.is_stopped() {
+        return Err(tell_stopped(
+            conn,
+            fallback,
+            &mut chan.sealer,
+            &mut chan.send,
+            transfer_id,
+        )
+        .await);
+    }
     let ck = ContentKey::generate()?;
     let total: u64 = entries.iter().map(|e| e.entry.size).sum();
     let manifest = Manifest {
@@ -536,7 +971,7 @@ pub async fn send_files(
     let signature = keys.sign(&manifest.signed_bytes());
     let offer = Control::Offer {
         manifest,
-        content_key: *ck.as_bytes(),
+        content_key: (*ck.as_bytes()).into(),
         signature,
         progress: true,
         text,
@@ -555,7 +990,7 @@ pub async fn send_files(
     let decision = tokio::select! {
         biased;
         () = stop.stopped() => {
-            return Err(tell_stopped(conn, &mut sealer, &mut send, transfer_id).await);
+            return Err(tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await);
         }
         msg = ctl_rx.recv() => match msg {
             Some(m) => m?,
@@ -578,41 +1013,49 @@ pub async fn send_files(
     };
 
     // Only files carry data; the receiver may not ask for anything else.
-    let mut to_send = Vec::new();
-    let mut seen = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut entry_sizes = HashMap::new();
+    let mut wanted_bytes = 0u64;
     for (index, _bitmap) in wanted {
         let i = usize::try_from(index).map_err(|_| Error::Protocol("bad entry index"))?;
         let src = entries.get(i).ok_or(Error::Protocol("bad entry index"))?;
-        if src.entry.kind != EntryKind::File || !seen.insert(index) {
+        if src.entry.kind != EntryKind::File || entry_sizes.contains_key(&index) {
             return Err(Error::Protocol("bad entry index"));
         }
-        to_send.push((index, src.clone()));
+        entry_sizes.insert(index, src.entry.size);
+        wanted_bytes = wanted_bytes.saturating_add(src.entry.size);
+        queue.push_back((index, src.clone()));
     }
-    let wanted_bytes: u64 = to_send.iter().map(|(_, s)| s.entry.size).sum();
 
-    // Every file gets its task at once; the semaphore lets PARALLEL_STREAMS
-    // of them send at a time. Waiting happens inside the tasks, so the loop
-    // below always hears a stop or a cancel.
+    // Spawn at most PARALLEL_STREAMS tasks at a time and refill from `queue`
+    // as each finishes, avoiding eager allocation of 100k Tokio tasks (#767).
     let done = Arc::new(AtomicU64::new(0));
     let permits = Arc::new(Semaphore::new(PARALLEL_STREAMS));
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, src) in to_send.iter().cloned() {
-        let Some(path) = src.source else { continue };
-        tasks.spawn(send_entry_until_stopped(
-            conn.clone(),
-            stop.clone(),
-            permits.clone(),
-            path,
-            src.entry,
-            index,
-            ck.clone(),
-            transfer_id,
-            done.clone(),
-        ));
-    }
+    let spawn_next = |tasks: &mut tokio::task::JoinSet<Result<()>>,
+                      queue: &mut VecDeque<(u64, SourceEntry)>| {
+        while tasks.len() < PARALLEL_STREAMS {
+            let Some((index, src)) = queue.pop_front() else {
+                break;
+            };
+            let Some(path) = src.source else { continue };
+            tasks.spawn(send_entry_until_stopped(
+                conn.clone(),
+                stop.clone(),
+                permits.clone(),
+                path,
+                src.entry,
+                index,
+                ck.clone(),
+                transfer_id,
+                done.clone(),
+            ));
+        }
+    };
+    spawn_next(&mut tasks, &mut queue);
 
     let mut report = SendReport::default();
-    let mut pending = to_send.len();
+    let mut pending = entry_sizes.len();
     let mut finished = HashSet::new();
     // What the bar shows: the receiver's reports, or a lower bound for a
     // receiver that does not send them. It never goes back.
@@ -621,44 +1064,67 @@ pub async fn send_files(
     let mut reported: Option<u64> = None;
     let mut estimate = tokio::time::interval(PROGRESS_EVERY);
     estimate.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_activity = tokio::time::Instant::now();
+    let mut seen_progress = (0u64, conn.stats().frame_tx.stream);
     // The total is known now, even before anything has arrived.
     progress(0, wanted_bytes);
     while pending > 0 {
+        let now_progress = (done.load(Ordering::Relaxed), conn.stats().frame_tx.stream);
+        if now_progress != seen_progress {
+            seen_progress = now_progress;
+            last_activity = tokio::time::Instant::now();
+        }
+        let idle_deadline = last_activity
+            .checked_add(INACTIVITY_TIMEOUT)
+            .unwrap_or(last_activity);
         tokio::select! {
             biased;
             () = stop.stopped() => {
+                if let Some(fallback) = fallback {
+                    fallback.watch_closing(conn.remote_address());
+                }
                 // Every task hears the stop too and resets its stream, which
-                // drops what has not been sent or read yet. Let them,
-                // briefly, before the cancel and the close.
-                let _ = tokio::time::timeout(STOP_NOTICE, async {
-                    while tasks.join_next().await.is_some() {}
-                })
-                .await;
-                let e = tell_stopped(conn, &mut sealer, &mut send, transfer_id).await;
+                // drops what has not been sent or read yet. Let them reset in
+                // parallel while Control::Cancel is on the wire, and abort any
+                // straggler once `tell_stopped` has closed the connection (#651).
+                let e = tokio::select! {
+                    e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id) => e,
+                    () = async {
+                        while tasks.join_next().await.is_some() {}
+                        std::future::pending::<()>().await;
+                    } => Error::Stopped,
+                };
                 tasks.abort_all();
                 return Err(e);
             }
             msg = ctl_rx.recv() => match msg {
                 Some(Ok(Control::EntryDone { transfer_id: t, index, ok })) if t == transfer_id => {
-                    let Some((_, src)) = to_send.iter().find(|(i, _)| *i == index) else {
+                    let Some(&size) = entry_sizes.get(&index) else {
                         return Err(Error::Protocol("unexpected entry_done"));
                     };
                     if !finished.insert(index) {
                         return Err(Error::Protocol("unexpected entry_done"));
                     }
-                    confirmed = confirmed.saturating_add(src.entry.size);
+                    last_activity = tokio::time::Instant::now();
+                    confirmed = confirmed.saturating_add(size);
                     if ok { report.files_ok = report.files_ok.saturating_add(1); }
                     else { report.files_failed = report.files_failed.saturating_add(1); }
                     pending = pending.saturating_sub(1);
                 }
                 Some(Ok(Control::Received { transfer_id: t, bytes })) if reports && t == transfer_id => {
                     reported = Some(check_report(bytes, reported, wanted_bytes)?);
+                    last_activity = tokio::time::Instant::now();
                     if bytes > shown {
                         shown = bytes;
                         progress(shown, wanted_bytes);
                     }
                 }
-                Some(Ok(Control::Cancel { reason, .. })) => return Err(Error::Cancelled(reason)),
+                Some(Ok(Control::Cancel { reason, .. })) => {
+                    // Close before dropping tasks so CONNECTION_CLOSE leaves
+                    // immediately and the peer enters passive draining (#651).
+                    conn.close(0u32.into(), b"done");
+                    return Err(Error::Cancelled(reason));
+                }
                 Some(Ok(_)) => return Err(Error::Protocol("unexpected control message")),
                 Some(Err(e)) => return Err(e),
                 None => return Err(control_ended(conn)),
@@ -672,11 +1138,24 @@ pub async fn send_files(
             }
             joined = tasks.join_next(), if !tasks.is_empty() => {
                 match joined {
-                    Some(Ok(Ok(()))) | None => {}
+                    Some(Ok(Ok(()))) => {
+                        last_activity = tokio::time::Instant::now();
+                        spawn_next(&mut tasks, &mut queue);
+                    }
+                    None => {}
+                    Some(Ok(Err(e))) if matches!(e, Error::Stopped) || stop.is_stopped() => {
+                        let _ = tokio::time::timeout(STOP_NOTICE, async {
+                            while tasks.join_next().await.is_some() {}
+                        })
+                        .await;
+                        let e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+                        tasks.abort_all();
+                        return Err(e);
+                    }
                     // A stream can fail because the receiver stopped; its
                     // cancel may still be on the way.
                     Some(Ok(Err(e))) => {
-                        let e = cancel_or(e, &mut ctl_rx).await;
+                        let e = cancel_or(e, &mut ctl_rx, conn).await;
                         // Close before the other streams are dropped: a
                         // dropped stream ends cleanly and would look like a
                         // short file to the receiver.
@@ -689,14 +1168,55 @@ pub async fn send_files(
                     }
                 }
             }
+            () = tokio::time::sleep_until(idle_deadline) => {
+                let cur = (done.load(Ordering::Relaxed), conn.stats().frame_tx.stream);
+                if cur == seen_progress {
+                    tasks.abort_all();
+                    conn.close(0u32.into(), b"timeout");
+                    return Err(Error::Connect("timed out".into()));
+                }
+                seen_progress = cur;
+                last_activity = tokio::time::Instant::now();
+            }
         }
     }
-    // Every file is confirmed. A stop now only cuts streams the receiver
-    // has finished, so it is not reported as one.
-    while let Some(joined) = tasks.join_next().await {
-        match joined.map_err(|_| Error::Protocol("send task failed"))? {
-            Ok(()) | Err(Error::Stopped) => {}
-            Err(e) => return Err(e),
+    // Every entry has been confirmed; bound remaining stream drain so a peer
+    // that sent premature `EntryDone` without reading cannot stall forever,
+    // and never disguise a user Stop during drain as success (#767).
+    queue.clear();
+    if !tasks.is_empty() {
+        let drain_deadline = tokio::time::Instant::now()
+            .checked_add(DRAIN_TIMEOUT)
+            .unwrap_or_else(tokio::time::Instant::now);
+        while !tasks.is_empty() {
+            tokio::select! {
+                biased;
+                () = stop.stopped() => {
+                    let e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+                    tasks.abort_all();
+                    return Err(e);
+                }
+                joined = tasks.join_next() => {
+                    if let Some(joined) = joined {
+                        match joined.map_err(|_| Error::Protocol("send task failed"))? {
+                            Ok(()) => {}
+                            Err(Error::Stopped) => {
+                                tasks.abort_all();
+                                return Err(Error::Stopped);
+                            }
+                            Err(e) => {
+                                tasks.abort_all();
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                () = tokio::time::sleep_until(drain_deadline) => {
+                    tasks.abort_all();
+                    conn.close(0u32.into(), b"timeout");
+                    return Err(Error::Connect("timed out".into()));
+                }
+            }
         }
     }
     if shown < wanted_bytes {
@@ -772,16 +1292,27 @@ async fn reject_invalid(chan: &mut SecureChannel, transfer_id: [u8; 16], err: Er
 /// Receive and check the sender's offer: signature by the device that
 /// confirmed the code, path safety and limits.
 pub async fn receive_offer(chan: &mut SecureChannel, peer: &Certificate) -> Result<VerifiedOffer> {
-    let msg = recv_control(&mut chan.opener, &mut chan.recv).await?;
-    let Control::Offer {
-        manifest,
-        content_key,
-        signature,
-        progress: reports,
-        text,
-    } = msg
-    else {
-        return Err(Error::Protocol("expected offer"));
+    receive_offer_with_timeout(chan, peer, OFFER_TIMEOUT).await
+}
+
+async fn receive_offer_with_timeout(
+    chan: &mut SecureChannel,
+    peer: &Certificate,
+    limit: Duration,
+) -> Result<VerifiedOffer> {
+    let msg = tokio::time::timeout(limit, recv_control(&mut chan.opener, &mut chan.recv))
+        .await
+        .map_err(|_| Error::Connect("timed out".into()))??;
+    let (manifest, content_key, signature, reports, text) = match msg {
+        Control::Offer {
+            manifest,
+            content_key,
+            signature,
+            progress,
+            text,
+        } => (manifest, content_key, signature, progress, text),
+        Control::Cancel { reason, .. } => return Err(Error::Cancelled(reason)),
+        _ => return Err(Error::Protocol("expected offer")),
     };
     let tid = manifest.transfer_id;
     if verify_signature(&peer.signing_key, &manifest.signed_bytes(), &signature).is_err() {
@@ -822,7 +1353,7 @@ pub async fn receive_offer(chan: &mut SecureChannel, peer: &Certificate) -> Resu
     };
     Ok(VerifiedOffer {
         manifest,
-        content_key: ContentKey::from_bytes(content_key),
+        content_key: ContentKey::from_bytes(*content_key),
         paths,
         reports,
         summary,
@@ -844,8 +1375,21 @@ pub async fn decline(chan: &mut SecureChannel, offer: &VerifiedOffer) -> Result<
     Ok(())
 }
 
+/// Truncate `s` to at most `max_bytes` UTF-8 bytes without splitting a scalar value.
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    s.get(..end).unwrap_or("")
+}
+
 /// A name under `dir` based on `name` that does not exist yet:
-/// `name`, then `name (2)`, `name (3)`, … keeping the extension.
+/// `name`, then `name (2)`, `name (3)`, … keeping the extension and staying
+/// within `MAX_SEGMENT_BYTES` (255 UTF-8 bytes) (#767).
 fn free_name(dir: &Path, name: &str, taken: &HashSet<String>) -> Result<String> {
     let exists = |n: &str| {
         taken.contains(&n.to_lowercase()) || std::fs::symlink_metadata(dir.join(n)).is_ok()
@@ -858,8 +1402,32 @@ fn free_name(dir: &Path, name: &str, taken: &HashSet<String>) -> Result<String> 
         _ => (name, ""),
     };
     for n in 2u32..10_000 {
-        let candidate = format!("{stem} ({n}){ext}");
-        if !exists(&candidate) {
+        let suffix = format!(" ({n})");
+        let candidate = if stem
+            .len()
+            .saturating_add(suffix.len())
+            .saturating_add(ext.len())
+            <= limits::MAX_SEGMENT_BYTES
+        {
+            format!("{stem}{suffix}{ext}")
+        } else {
+            let room_with_ext = limits::MAX_SEGMENT_BYTES
+                .saturating_sub(suffix.len())
+                .saturating_sub(ext.len());
+            let truncated_stem = truncate_utf8(stem, room_with_ext).trim_end_matches([' ', '.']);
+            if !truncated_stem.is_empty() {
+                format!("{truncated_stem}{suffix}{ext}")
+            } else {
+                let room = limits::MAX_SEGMENT_BYTES.saturating_sub(suffix.len());
+                let base = truncate_utf8(name, room).trim_end_matches([' ', '.']);
+                if base.is_empty() {
+                    format!("file{suffix}")
+                } else {
+                    format!("{base}{suffix}")
+                }
+            }
+        };
+        if validate_path(&[candidate.as_str()]).is_ok() && !exists(&candidate) {
             return Ok(candidate);
         }
     }
@@ -877,7 +1445,7 @@ fn place_no_clobber(tmp: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
         let candidate = dir.join(free_name(dir, name, &taken)?);
         match std::fs::hard_link(tmp, &candidate) {
             Ok(()) => {
-                std::fs::remove_file(tmp)?;
+                unlink_probe_with_retry(tmp, |p| std::fs::remove_file(p), std::thread::sleep)?;
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -966,8 +1534,10 @@ async fn receive_stream(
     done: Arc<AtomicU64>,
     total: u64,
     progress: Progress,
-    abandoned: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<(u64, bool)> {
+    stop: Stop,
+    gate: Arc<PlacementGate>,
+    state: Arc<ReceiveShared>,
+) -> Result<(u64, Option<PathBuf>)> {
     let header = DataHeader::decode(&expect_frame(&mut stream, 1024).await?)?;
     if header.transfer_id != transfer_id || header.first_chunk != 0 {
         return Err(Error::Protocol("bad data stream header"));
@@ -1008,17 +1578,28 @@ async fn receive_stream(
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     ));
-    // Opened right here, not on a blocking thread: an abort between an
-    // asynchronous open finishing and the guard below would leave the file.
-    let std_file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
+    // Opened and registered under `state` right here, not on a blocking
+    // thread: an abort either sees `tmp_path` in `parts` and removes it, or
+    // runs first so `abandoned` refuses to create it (#528).
+    let std_file = {
+        let mut st = state.lock();
+        if st.abandoned || gate.is_halted() {
+            return Err(Error::Stopped);
+        }
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        st.parts.insert(tmp_path.clone());
+        f
+    };
     // From here on the partial file goes away unless it is placed, also
-    // when this task is aborted.
-    let mut part = PartFile {
+    // when this task or `accept` itself is aborted.
+    let part = PartFile {
         path: tmp_path.clone(),
+        state: Arc::clone(&state),
         keep: false,
+        gate: Some(Arc::clone(&gate)),
     };
     let mut file = tokio::fs::File::from_std(std_file);
 
@@ -1026,6 +1607,12 @@ async fn receive_stream(
         let mut hasher = blake3::Hasher::new();
         let mut remaining = size;
         for i in 0..chunks {
+            if gate.is_halted() || state.is_abandoned() {
+                // Keep `stream` open until `accept` aborts us after
+                // `tell_stopped`, so no `STOP_SENDING` races ahead of
+                // `Control::Cancel`, while halting CPU and disk work now (#651).
+                std::future::pending::<()>().await;
+            }
             let ct = expect_frame(&mut stream, MAX_FRAME).await?;
             if ct.len() > CHUNK_SIZE.saturating_add(TAG_SIZE) {
                 return Err(Error::Protocol("chunk too large"));
@@ -1038,6 +1625,9 @@ async fn receive_stream(
                 return Err(Error::Protocol("chunk has the wrong length"));
             }
             hasher.update(&plain);
+            if gate.is_halted() || state.is_abandoned() {
+                std::future::pending::<()>().await;
+            }
             file.write_all(&plain).await?;
             remaining = remaining.saturating_sub(want);
             let now = done.fetch_add(want, Ordering::Relaxed).saturating_add(want);
@@ -1045,6 +1635,9 @@ async fn receive_stream(
         }
         if read_frame(&mut stream, MAX_FRAME).await?.is_some() {
             return Err(Error::Protocol("data after the final chunk"));
+        }
+        if gate.is_halted() || state.is_abandoned() {
+            return Err(Error::Stopped);
         }
         file.flush().await?;
         file.sync_all().await?;
@@ -1054,6 +1647,11 @@ async fn receive_stream(
 
     match result {
         Ok(true) => {
+            if stop.is_stopped() {
+                drop(file);
+                gate.cleanup_part(part).await;
+                return Err(Error::Stopped);
+            }
             if let Some(m) = target.entry.mtime {
                 let std_file = file.into_std().await;
                 if let Some(t) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(m)) {
@@ -1069,35 +1667,66 @@ async fn receive_stream(
                 .final_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .ok_or(Error::Protocol("bad file name"))?;
-            let placed = {
-                let (parent, name, tmp) = (parent.clone(), name.to_owned(), tmp_path.clone());
-                // Placing cannot be aborted once it runs, so it checks first
-                // whether the receive was given up meanwhile.
-                tokio::task::spawn_blocking(move || {
-                    if abandoned.load(Ordering::SeqCst) {
-                        return Err(Error::Stopped);
-                    }
-                    place_no_clobber(&tmp, &parent, &name)
-                })
-                .await
-                .map_err(|_| Error::Protocol("placement task failed"))?
-            };
-            // Placing moved or linked the file away; whatever is left at
-            // the temporary path is removed by the guard.
-            placed?;
-            part.keep = !tmp_path.exists();
-            Ok((index, true))
+                .ok_or(Error::Protocol("bad file name"))?
+                .to_owned();
+            let placed = gate.place_part(&stop, part, parent, name).await?;
+            Ok((index, Some(placed)))
         }
         Ok(false) => {
             drop(file);
-            Ok((index, false))
+            gate.cleanup_part(part).await;
+            Ok((index, None))
         }
         Err(e) => {
             drop(file);
+            gate.cleanup_part(part).await;
             Err(e)
         }
     }
+}
+
+fn resolve_destination_dir(dest: &Path) -> Result<PathBuf> {
+    let dir = std::fs::canonicalize(dest)?;
+    if !std::fs::metadata(&dir)?.is_dir() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            format!("{} is not a directory", dest.display()),
+        )));
+    }
+    Ok(dir)
+}
+
+/// Verify `dir` can create and unlink a temporary file. Checking metadata
+/// permissions alone misses mount options (`ro`), POSIX/NFSv4 ACLs, quotas and
+/// sandboxes, and `unsafe_code = "forbid"` rules out Linux-only `O_TMPFILE`,
+/// so one named probe is created and immediately unlinked. Closing the handle
+/// before unlinking and propagating any unlink error other than `NotFound`
+/// ensures mounts that allow creation without unlink fail up front instead of
+/// leaving `.totaldrop-*.part` files behind. Transient sharing/access errors
+/// (such as Windows antivirus or search indexing briefly holding the fresh
+/// probe file) are retried briefly (~50 ms total) before failing (#92).
+fn probe_destination_with_retry<U, S>(dir: &Path, unlink: U, sleep: S) -> Result<()>
+where
+    U: FnMut(&Path) -> std::io::Result<()>,
+    S: FnMut(Duration),
+{
+    let mut tag = [0u8; 8];
+    getrandom::fill(&mut tag).map_err(|_| Error::Random)?;
+    let probe = dir.join(format!(
+        ".totaldrop-check-{}",
+        tag.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)?;
+    drop(file);
+    unlink_probe_with_retry(&probe, unlink, sleep)
+}
+
+/// Probe `dir` with the real filesystem unlink and bounded retry sleep.
+fn probe_destination_writable(dir: &Path) -> Result<()> {
+    probe_destination_with_retry(dir, |p| std::fs::remove_file(p), std::thread::sleep)
 }
 
 /// Check the folder a receive will write into, before anything is shared:
@@ -1107,24 +1736,8 @@ async fn receive_stream(
 /// on macOS, no `\\?\` on Windows). Errors are [`Error::Io`] with kind
 /// `NotFound`, `NotADirectory` or the reason writing failed.
 pub fn check_destination(dest: &Path) -> Result<PathBuf> {
-    let dir = std::fs::canonicalize(dest)?;
-    if !std::fs::metadata(&dir)?.is_dir() {
-        return Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::NotADirectory,
-            format!("{} is not a directory", dest.display()),
-        )));
-    }
-    let mut tag = [0u8; 8];
-    getrandom::fill(&mut tag).map_err(|_| Error::Random)?;
-    let probe = dir.join(format!(
-        ".totaldrop-check-{}",
-        tag.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)?;
-    let _ = std::fs::remove_file(&probe);
+    let dir = resolve_destination_dir(dest)?;
+    probe_destination_writable(&dir)?;
     Ok(dest.to_path_buf())
 }
 
@@ -1134,9 +1747,19 @@ pub fn check_destination(dest: &Path) -> Result<PathBuf> {
 /// dropped: the report then counts a failed file and holds no text.
 pub async fn accept_text(
     conn: &quinn::Connection,
+    chan: SecureChannel,
+    offer: VerifiedOffer,
+    stop: &Stop,
+) -> Result<ReceiveReport> {
+    accept_text_on(conn, chan, offer, stop, None).await
+}
+
+pub(crate) async fn accept_text_on(
+    conn: &quinn::Connection,
     mut chan: SecureChannel,
     offer: VerifiedOffer,
     stop: &Stop,
+    fallback: Option<&crate::path::Fallback>,
 ) -> Result<ReceiveReport> {
     let transfer_id = offer.manifest.transfer_id;
     let entry = match offer.manifest.entries.first() {
@@ -1144,7 +1767,14 @@ pub async fn accept_text(
         _ => return Err(Error::Protocol("not a text")),
     };
     if stop.is_stopped() {
-        return Err(tell_stopped(conn, &mut chan.sealer, &mut chan.send, transfer_id).await);
+        return Err(tell_stopped(
+            conn,
+            fallback,
+            &mut chan.sealer,
+            &mut chan.send,
+            transfer_id,
+        )
+        .await);
     }
     // One chunk at most: no progress reports are needed.
     send_control(
@@ -1173,7 +1803,7 @@ pub async fn accept_text(
     let got = tokio::select! {
         biased;
         () = stop.stopped() => {
-            return Err(tell_stopped(conn, &mut sealer, &mut send, transfer_id).await);
+            return Err(tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await);
         }
         msg = ctl_rx.recv() => match msg {
             Some(Ok(Control::Cancel { reason, .. })) => return Err(Error::Cancelled(reason)),
@@ -1185,7 +1815,7 @@ pub async fn accept_text(
             Err(_) => {
                 return Err(Error::Connect(crate::error::msg::SENDER_STOPPED_SENDING.into()));
             }
-            Ok(Err(e)) => return Err(cancel_or(e, &mut ctl_rx).await),
+            Ok(Err(e)) => return Err(cancel_or(e, &mut ctl_rx, conn).await),
             Ok(Ok(bytes)) => bytes,
         },
     };
@@ -1261,88 +1891,329 @@ async fn read_text(
 /// offered this way is saved as the file it also is.
 pub async fn accept(
     conn: &quinn::Connection,
-    mut chan: SecureChannel,
+    chan: SecureChannel,
     offer: VerifiedOffer,
     dest: &Path,
     progress: Progress,
     stop: &Stop,
 ) -> Result<ReceiveReport> {
-    let resolved = check_destination(dest)?;
-    let dest = resolved.as_path();
+    accept_on(conn, chan, offer, dest, progress, stop, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn accept_on(
+    conn: &quinn::Connection,
+    chan: SecureChannel,
+    offer: VerifiedOffer,
+    dest: &Path,
+    progress: Progress,
+    stop: &Stop,
+    fallback: Option<&crate::path::Fallback>,
+) -> Result<ReceiveReport> {
+    accept_with_hooks(
+        conn,
+        chan,
+        offer,
+        dest,
+        progress,
+        stop,
+        fallback,
+        |p| fs4::available_space(p),
+        probe_destination_writable,
+        |_| {},
+    )
+    .await
+}
+
+/// Tell the sender there is not enough free space on `dest` and wait briefly
+/// for the message to be acknowledged and the sender to close before the
+/// caller closes the connection (#455).
+async fn reject_no_space(
+    conn: &quinn::Connection,
+    chan: &mut SecureChannel,
+    transfer_id: [u8; 16],
+    io_err: std::io::Error,
+) -> Error {
+    let _ = tokio::time::timeout(STOP_NOTICE, async {
+        send_control(
+            &mut chan.sealer,
+            &mut chan.send,
+            &Control::Reject {
+                transfer_id,
+                reason: RejectReason::NoSpace,
+            },
+        )
+        .await?;
+        let _ = chan.send.finish();
+        let _ = chan.send.stopped().await;
+        let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+        Ok::<_, Error>(())
+    })
+    .await;
+    Error::Io(io_err)
+}
+
+enum PrepareOutcome {
+    Ready {
+        offer: Box<VerifiedOffer>,
+        renames: Vec<(String, String)>,
+        top_file_slots: std::collections::HashMap<u64, usize>,
+        targets: Vec<Option<Target>>,
+        wanted: Vec<(u64, Vec<u8>)>,
+    },
+    NoSpace(std::io::Error),
+    Stopped,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_with_hooks<S, P, D>(
+    conn: &quinn::Connection,
+    chan: SecureChannel,
+    offer: VerifiedOffer,
+    dest: &Path,
+    progress: Progress,
+    stop: &Stop,
+    fallback: Option<&crate::path::Fallback>,
+    space_fn: S,
+    probe_fn: P,
+    on_dir: D,
+) -> Result<ReceiveReport>
+where
+    S: FnOnce(&Path) -> std::io::Result<u64> + Send + 'static,
+    P: FnOnce(&Path) -> Result<()> + Send + 'static,
+    D: FnMut(&Path) + Send + 'static,
+{
+    accept_with_all_hooks(
+        conn, chan, offer, dest, progress, stop, fallback, space_fn, probe_fn, on_dir, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_with_all_hooks<S, P, D>(
+    conn: &quinn::Connection,
+    mut chan: SecureChannel,
+    offer: VerifiedOffer,
+    dest: &Path,
+    progress: Progress,
+    stop: &Stop,
+    fallback: Option<&crate::path::Fallback>,
+    space_fn: S,
+    probe_fn: P,
+    mut on_dir: D,
+    place_hook: Option<PlacementHook>,
+) -> Result<ReceiveReport>
+where
+    S: FnOnce(&Path) -> std::io::Result<u64> + Send + 'static,
+    P: FnOnce(&Path) -> Result<()> + Send + 'static,
+    D: FnMut(&Path) + Send + 'static,
+{
     let transfer_id = offer.manifest.transfer_id;
     if stop.is_stopped() {
-        return Err(tell_stopped(conn, &mut chan.sealer, &mut chan.send, transfer_id).await);
+        return Err(tell_stopped(
+            conn,
+            fallback,
+            &mut chan.sealer,
+            &mut chan.send,
+            transfer_id,
+        )
+        .await);
     }
 
-    // Every top-level item gets a name that does not exist yet, so nothing
-    // already on disk is ever merged into or overwritten.
-    // Names the other top-level items keep are taken too. Built once, so a
-    // transfer of many loose files stays linear.
-    let mut taken: HashSet<String> = offer
-        .summary
-        .top_level
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    let mut renames: Vec<(String, String)> = Vec::new();
-    for top in &offer.summary.top_level {
-        let own = top.to_lowercase();
-        taken.remove(&own);
-        let free = if std::fs::symlink_metadata(dest.join(top)).is_ok() {
-            free_name(dest, top, &taken)?
-        } else {
-            top.clone()
-        };
-        taken.insert(free.to_lowercase());
-        if free.to_lowercase() != own {
-            // The original name stays reserved for nobody else to take.
-            taken.insert(own);
+    let state = Arc::new(ReceiveShared::default());
+    let gate = Arc::new(PlacementGate::new(place_hook));
+    let mut cleanup = ReceiveCleanup::with_gate(Arc::clone(&state), Arc::clone(&gate));
+
+    let dest_owned = dest.to_path_buf();
+    let dest_buf = dest_owned.clone();
+    let stop_prep = stop.clone();
+    let state_prep = Arc::clone(&state);
+    let mut prep = tokio::task::spawn_blocking(move || -> Result<PrepareOutcome> {
+        let mut prep_cleanup = ReceiveCleanup::new(Arc::clone(&state_prep));
+        let dest = dest_buf.as_path();
+        if stop_prep.is_stopped() {
+            return Ok(PrepareOutcome::Stopped);
         }
-        renames.push((top.clone(), free));
-    }
-    let rename_map: std::collections::HashMap<&str, &str> = renames
-        .iter()
-        .map(|(from, to)| (from.as_str(), to.as_str()))
-        .collect();
-    let rename_top = |seg: &str| {
-        rename_map
-            .get(seg)
-            .map_or_else(|| seg.to_owned(), |t| (*t).to_owned())
-    };
-
-    let mut targets: Vec<Option<Target>> = Vec::with_capacity(offer.paths.len());
-    let mut wanted = Vec::new();
-    let mut created = CreatedDirs {
-        dirs: Vec::new(),
-        keep: false,
-    };
-    for (i, (entry, safe)) in offer.manifest.entries.iter().zip(&offer.paths).enumerate() {
-        let mut path = dest.to_path_buf();
-        for (n, seg) in safe.segments().iter().enumerate() {
-            if n == 0 {
-                path.push(rename_top(seg));
-            } else {
-                path.push(seg);
-            }
-            check_beneath(dest, &path)?;
-            if (n.saturating_add(1) < safe.segments().len() || entry.kind == EntryKind::Dir)
-                && make_dir(&path)?
+        let canonical_dir = resolve_destination_dir(dest)?;
+        if stop_prep.is_stopped() {
+            return Ok(PrepareOutcome::Stopped);
+        }
+        if let Ok(free) = space_fn(&canonical_dir)
+            && free < offer.manifest.total_size
+        {
+            return Ok(PrepareOutcome::NoSpace(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "not enough free disk space",
+            )));
+        }
+        if stop_prep.is_stopped() {
+            return Ok(PrepareOutcome::Stopped);
+        }
+        match probe_fn(&canonical_dir) {
+            Ok(()) => {}
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
             {
-                created.dirs.push(path.clone());
+                return Ok(PrepareOutcome::NoSpace(e));
+            }
+            Err(e) => return Err(e),
+        }
+        if stop_prep.is_stopped() {
+            return Ok(PrepareOutcome::Stopped);
+        }
+
+        // Every top-level item gets a name beneath `canonical_dir` that does
+        // not exist yet, so nothing already on disk is ever merged into or
+        // overwritten, and retargeting a destination symlink mid-transfer
+        // cannot split files across folders.
+        let mut taken: HashSet<String> = offer
+            .summary
+            .top_level
+            .iter()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let mut renames: Vec<(String, String)> = Vec::new();
+        for top in &offer.summary.top_level {
+            if stop_prep.is_stopped() {
+                return Ok(PrepareOutcome::Stopped);
+            }
+            let own = top.to_lowercase();
+            taken.remove(&own);
+            let free = if std::fs::symlink_metadata(canonical_dir.join(top)).is_ok() {
+                free_name(&canonical_dir, top, &taken)?
+            } else {
+                top.clone()
+            };
+            taken.insert(free.to_lowercase());
+            if free.to_lowercase() != own {
+                // The original name stays reserved for nobody else to take.
+                taken.insert(own);
+            }
+            renames.push((top.clone(), free));
+        }
+        let top_slot_by_name: std::collections::HashMap<&str, usize> = renames
+            .iter()
+            .enumerate()
+            .map(|(idx, (from, _))| (from.as_str(), idx))
+            .collect();
+        let rename_map: std::collections::HashMap<&str, &str> = renames
+            .iter()
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect();
+        let rename_top = |seg: &str| {
+            rename_map
+                .get(seg)
+                .map_or_else(|| seg.to_owned(), |t| (*t).to_owned())
+        };
+
+        let mut top_file_slots = std::collections::HashMap::new();
+        let mut targets: Vec<Option<Target>> = Vec::with_capacity(offer.paths.len());
+        let mut wanted = Vec::new();
+        for (i, (entry, safe)) in offer.manifest.entries.iter().zip(&offer.paths).enumerate() {
+            if stop_prep.is_stopped() {
+                return Ok(PrepareOutcome::Stopped);
+            }
+            let mut path = canonical_dir.clone();
+            for (n, seg) in safe.segments().iter().enumerate() {
+                if n == 0 {
+                    path.push(rename_top(seg));
+                } else {
+                    path.push(seg);
+                }
+                check_beneath(&canonical_dir, &path)?;
+                if n.saturating_add(1) < safe.segments().len() || entry.kind == EntryKind::Dir {
+                    if stop_prep.is_stopped() {
+                        return Ok(PrepareOutcome::Stopped);
+                    }
+                    let created_dir = {
+                        let mut st = state_prep.lock();
+                        if st.abandoned {
+                            return Ok(PrepareOutcome::Stopped);
+                        }
+                        let created = make_dir(&path)?;
+                        if created {
+                            st.dirs.push(path.clone());
+                        }
+                        created
+                    };
+                    if created_dir {
+                        on_dir(&path);
+                    }
+                }
+            }
+            if entry.kind == EntryKind::File {
+                let entry_idx = i as u64;
+                if safe.segments().len() == 1
+                    && let Some(first) = safe.segments().first()
+                    && let Some(&slot) = top_slot_by_name.get(first.as_str())
+                {
+                    top_file_slots.insert(entry_idx, slot);
+                }
+                wanted.push((entry_idx, Vec::new()));
+                targets.push(Some(Target {
+                    entry: entry.clone(),
+                    final_path: path,
+                }));
+            } else {
+                targets.push(None);
             }
         }
-        if entry.kind == EntryKind::File {
-            wanted.push((i as u64, Vec::new()));
-            targets.push(Some(Target {
-                entry: entry.clone(),
-                final_path: path,
-            }));
-        } else {
-            targets.push(None);
+        if stop_prep.is_stopped() {
+            return Ok(PrepareOutcome::Stopped);
         }
-    }
+        prep_cleanup.keep = true;
+        Ok(PrepareOutcome::Ready {
+            offer: Box::new(offer),
+            renames,
+            top_file_slots,
+            targets,
+            wanted,
+        })
+    });
 
-    send_control(
+    let prep = tokio::select! {
+        biased;
+        () = stop.stopped() => {
+            let (e, _joined) = tokio::join!(
+                tell_stopped(conn, fallback, &mut chan.sealer, &mut chan.send, transfer_id),
+                tokio::time::timeout(STOP_NOTICE, &mut prep),
+            );
+            cleanup.clean_blocking().await;
+            return Err(e);
+        }
+        res = &mut prep => res.map_err(|_| Error::Protocol("preparation task failed"))??,
+    };
+
+    let (offer, renames, top_file_slots, targets, wanted) = match prep {
+        PrepareOutcome::Stopped => {
+            cleanup.clean_blocking().await;
+            return Err(tell_stopped(
+                conn,
+                fallback,
+                &mut chan.sealer,
+                &mut chan.send,
+                transfer_id,
+            )
+            .await);
+        }
+        PrepareOutcome::NoSpace(io_err) => {
+            cleanup.clean_blocking().await;
+            return Err(reject_no_space(conn, &mut chan, transfer_id, io_err).await);
+        }
+        PrepareOutcome::Ready {
+            offer,
+            renames,
+            top_file_slots,
+            targets,
+            wanted,
+        } => (*offer, renames, top_file_slots, targets, wanted),
+    };
+    let dest = dest_owned.as_path();
+
+    if let Err(e) = send_control(
         &mut chan.sealer,
         &mut chan.send,
         &Control::Accept {
@@ -1351,14 +2222,18 @@ pub async fn accept(
             progress: offer.reports,
         },
     )
-    .await?;
+    .await
+    {
+        cleanup.clean_blocking().await;
+        return Err(e);
+    }
 
     let total = offer.manifest.total_size;
     let targets = Arc::new(targets);
     let claimed = Arc::new(std::sync::Mutex::new(HashSet::new()));
     let done = Arc::new(AtomicU64::new(0));
     let permits = Arc::new(Semaphore::new(PARALLEL_STREAMS));
-    let (result_tx, mut result_rx) = mpsc::channel::<Result<(u64, bool)>>(16);
+    let (result_tx, mut result_rx) = mpsc::channel::<Result<(u64, Option<PathBuf>)>>(16);
 
     // Control messages from the sender (a cancel) arrive on their own task.
     let SecureChannel {
@@ -1369,15 +2244,24 @@ pub async fn accept(
         ..
     } = chan;
     let (_reader, mut ctl_rx) = control_reader(opener, recv);
-    let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // Every data stream task belongs to this call: returning for any reason
-    // (done, an error, a stop) aborts the ones still running.
+    // Every data stream task belongs to this call: returning or aborting for
+    // any reason aborts the ones still running before `cleanup` drops (#528).
     let mut streams = tokio::task::JoinSet::new();
 
+    let top_file_slots_set: HashSet<usize> = top_file_slots.values().copied().collect();
+    let mut top_placed: Vec<Option<PathBuf>> = renames
+        .iter()
+        .enumerate()
+        .map(|(slot, (_, to))| {
+            if top_file_slots_set.contains(&slot) {
+                None
+            } else {
+                Some(dest.join(to))
+            }
+        })
+        .collect();
+
     let mut report = ReceiveReport::default();
-    for (_, to) in &renames {
-        report.placed.push(dest.join(to));
-    }
     let mut pending = wanted.len();
     let mut last_activity = tokio::time::Instant::now();
     let done_at_check = Arc::clone(&done);
@@ -1386,6 +2270,7 @@ pub async fn accept(
     let mut told = 0u64;
     let mut report_tick = tokio::time::interval(PROGRESS_EVERY);
     report_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut stopped_notified = false;
     let outcome: Result<()> = async {
         while pending > 0 {
             // Give up if nothing at all moves for a while: keep-alives alone
@@ -1399,24 +2284,82 @@ pub async fn accept(
                 .checked_add(INACTIVITY_TIMEOUT)
                 .unwrap_or(last_activity);
             tokio::select! {
-                () = tokio::time::sleep_until(deadline) => {
-                    if done_at_check.load(Ordering::Relaxed) == seen_bytes {
-                        return Err(Error::Connect(crate::error::msg::SENDER_STOPPED_SENDING.into()));
-                    }
+                biased;
+                () = stop.stopped() => {
+                    // Halt placement and abandon running streams immediately so
+                    // they stop decrypting, fsyncing, or placing files while
+                    // `tell_stopped` sends the cancel notice, without dropping
+                    // RecvStreams yet (#92, #528, #651).
+                    cleanup.abandon();
+                    stopped_notified = true;
+                    let e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+                    streams.abort_all();
+                    return Err(e);
+                }
+                msg = ctl_rx.recv() => match msg {
+                    Some(Ok(Control::Cancel { reason, .. })) => return Err(Error::Cancelled(reason)),
+                    Some(Ok(_)) => return Err(Error::Protocol("unexpected control message")),
+                    Some(Err(e)) => return Err(e),
+                    None => return Err(control_ended(conn)),
+                },
+                Some(r) = result_rx.recv() => {
+                    last_activity = tokio::time::Instant::now();
+                    let (index, placed_opt) = match r {
+                        Ok(v) => v,
+                        Err(e) if matches!(e, Error::Stopped) || stop.is_stopped() => {
+                            cleanup.abandon();
+                            stopped_notified = true;
+                            let e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+                            streams.abort_all();
+                            return Err(e);
+                        }
+                        // A stream can break because the sender stopped; its
+                        // cancel may still be on the way on the control stream.
+                        Err(e) => return Err(cancel_or(e, &mut ctl_rx, conn).await),
+                    };
+                    let ok = if let Some(placed_path) = placed_opt {
+                        if let Some(&slot) = top_file_slots.get(&index) {
+                            let name = placed_path
+                                .file_name()
+                                .ok_or(Error::Protocol("bad file name"))?;
+                            if let Some(out_slot) = top_placed.get_mut(slot) {
+                                *out_slot = Some(dest.join(name));
+                            }
+                        }
+                        report.files_ok = report.files_ok.saturating_add(1);
+                        true
+                    } else {
+                        report.files_failed = report.files_failed.saturating_add(1);
+                        false
+                    };
+                    send_control(&mut sealer, &mut send,
+                        &Control::EntryDone { transfer_id, index, ok }).await?;
+                    pending = pending.saturating_sub(1);
                 }
                 stream = conn.accept_uni() => {
-                    let stream = stream?;
+                    let stream = match stream {
+                        Ok(s) => s,
+                        Err(_) if stop.is_stopped() => {
+                            cleanup.abandon();
+                            stopped_notified = true;
+                            let e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+                            streams.abort_all();
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
                     let tx = result_tx.clone();
-                    let (targets, claimed, ck, done, progress, permits, abandoned) = (
+                    let (targets, claimed, ck, done, progress, permits, stop_stream, gate, state) = (
                         targets.clone(), claimed.clone(), offer.content_key.clone(),
-                        done.clone(), progress.clone(), permits.clone(), abandoned.clone(),
+                        done.clone(), progress.clone(), permits.clone(), stop.clone(),
+                        Arc::clone(&gate), Arc::clone(&state),
                     );
                     // The permit is waited for inside the task, so this loop
                     // keeps hearing stops, cancels and the inactivity timer.
                     streams.spawn(async move {
                         let r = match permits.acquire_owned().await {
                             Ok(_permit) => {
-                                receive_stream(stream, targets, claimed, ck, transfer_id, done, total, progress, abandoned).await
+                                receive_stream(stream, targets, claimed, ck, transfer_id, done, total, progress, stop_stream, gate, state).await
                             }
                             Err(_) => Err(Error::Protocol("semaphore closed")),
                         };
@@ -1425,26 +2368,6 @@ pub async fn accept(
                     // Reap finished tasks so the set does not grow.
                     while streams.try_join_next().is_some() {}
                 }
-                Some(r) = result_rx.recv() => {
-                    last_activity = tokio::time::Instant::now();
-                    let (index, ok) = match r {
-                    Ok(v) => v,
-                    // A stream can break because the sender stopped; its
-                    // cancel may still be on the way on the control stream.
-                    Err(e) => return Err(cancel_or(e, &mut ctl_rx).await),
-                };
-                    if ok { report.files_ok = report.files_ok.saturating_add(1); }
-                    else { report.files_failed = report.files_failed.saturating_add(1); }
-                    send_control(&mut sealer, &mut send,
-                        &Control::EntryDone { transfer_id, index, ok }).await?;
-                    pending = pending.saturating_sub(1);
-                }
-                msg = ctl_rx.recv() => match msg {
-                    Some(Ok(Control::Cancel { reason, .. })) => return Err(Error::Cancelled(reason)),
-                    Some(Ok(_)) => return Err(Error::Protocol("unexpected control message")),
-                    Some(Err(e)) => return Err(e),
-                    None => return Err(control_ended(conn)),
-                },
                 _ = report_tick.tick(), if offer.reports => {
                     let bytes = done_at_check.load(Ordering::Relaxed);
                     if bytes != told {
@@ -1453,33 +2376,187 @@ pub async fn accept(
                         told = bytes;
                     }
                 }
-                () = stop.stopped() => {
-                    // Cancel and close first: dropping a stream that is still
-                    // reading tells the sender to stop sending, which would
-                    // reach it before the cancel.
-                    let e = tell_stopped(conn, &mut sealer, &mut send, transfer_id).await;
-                    abandoned.store(true, Ordering::SeqCst);
-                    streams.abort_all();
-                    return Err(e);
+                () = tokio::time::sleep_until(deadline) => {
+                    if done_at_check.load(Ordering::Relaxed) == seen_bytes {
+                        return Err(Error::Connect(crate::error::msg::SENDER_STOPPED_SENDING.into()));
+                    }
                 }
             }
         }
         Ok(())
     }
     .await;
-    if let Err(e) = outcome {
-        // No file is placed from now on; let every stream task end and drop
-        // its partial file before the folders this transfer created go.
-        abandoned.store(true, Ordering::SeqCst);
+    if let Err(mut e) = outcome {
+        // Halt placement, tell the sender if a local stop raced with another
+        // error branch, close the connection immediately on remote cancel so
+        // a stopped sender enters passive draining right away (#651), wait for
+        // every async stream task (whose `PartFile` drops schedule tracked
+        // unlinks) and every spawned blocking placement or unlink task to
+        // finish, then remove any remaining partials and empty created folders.
+        cleanup.abandon();
+        if !stopped_notified && (matches!(e, Error::Stopped) || stop.is_stopped()) {
+            e = tell_stopped(conn, fallback, &mut sealer, &mut send, transfer_id).await;
+        }
+        if !matches!(e, Error::Stopped) && !peer_closed(conn) {
+            conn.close(0u32.into(), b"done");
+        }
         streams.shutdown().await;
+        gate.shutdown().await;
+        cleanup.clean_blocking().await;
         return Err(e);
     }
-    created.keep = true;
+    gate.shutdown().await;
+    cleanup.keep = true;
+    report.placed = top_placed.into_iter().flatten().collect();
     report.bytes = done.load(Ordering::Relaxed);
     let _ = send.finish();
     // Wait briefly for the sender to close, so our last messages arrive.
     let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
     Ok(report)
+}
+
+/// Backoff delays (50 ms total) for bounded retries when Windows antivirus,
+/// search indexing, or FAT/exFAT delete-pending handles briefly block an
+/// unlink or empty-directory removal (#92).
+const FS_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(10),
+    Duration::from_millis(15),
+    Duration::from_millis(25),
+];
+
+/// Maximum total retry sleep `CreatedDirs::drop` may spend across all created
+/// folders in one cancelled transfer, so a transfer with many non-empty
+/// folders never stalls cleanup (#92).
+const RMDIR_RETRY_BUDGET: Duration = Duration::from_millis(200);
+
+/// Win32 `ERROR_SHARING_VIOLATION` (`32`), reported as `Uncategorized` by Rust
+/// `std` on Windows when antivirus, search indexing, or delete-pending handles
+/// briefly hold a file or folder (#92).
+const WIN_ERROR_SHARING_VIOLATION: i32 = 32;
+
+/// Win32 `ERROR_LOCK_VIOLATION` (`33`), reported as `Uncategorized` by Rust
+/// `std` on Windows for transient byte-range or share locks (#92).
+const WIN_ERROR_LOCK_VIOLATION: i32 = 33;
+
+/// Win32 `ERROR_DIR_NOT_EMPTY` (`145`), returned by `RemoveDirectoryW` when a
+/// folder still contains an entry or a delete-pending handle (#92).
+const WIN_ERROR_DIR_NOT_EMPTY: i32 = 145;
+
+/// Pure platform-parameterized classifier for transient destination-probe
+/// unlink errors so Windows raw OS codes are tested on all hosts without ever
+/// misclassifying POSIX `errno 32` (`EPIPE`) on non-Windows systems (#92).
+fn is_transient_unlink_parts(kind: std::io::ErrorKind, raw: Option<i32>, windows: bool) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy
+    ) || (windows
+        && matches!(
+            raw,
+            Some(WIN_ERROR_SHARING_VIOLATION | WIN_ERROR_LOCK_VIOLATION)
+        ))
+}
+
+/// Whether `err` from unlinking the destination probe file may be a transient
+/// Windows antivirus/indexer sharing or access lock rather than a permanent
+/// error (#92).
+fn is_transient_unlink_error(err: &std::io::Error) -> bool {
+    is_transient_unlink_parts(err.kind(), err.raw_os_error(), cfg!(windows))
+}
+
+/// Retry unlinking `probe` briefly on transient sharing/access errors while
+/// treating `NotFound` as harmless and propagating persistent or non-transient
+/// failures unchanged (#92).
+fn unlink_probe_with_retry<U, S>(probe: &Path, mut unlink: U, mut sleep: S) -> Result<()>
+where
+    U: FnMut(&Path) -> std::io::Result<()>,
+    S: FnMut(Duration),
+{
+    let mut delays = FS_RETRY_DELAYS.iter().copied();
+    loop {
+        match unlink(probe) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if is_transient_unlink_error(&e) => match delays.next() {
+                Some(delay) => sleep(delay),
+                None => return Err(Error::Io(e)),
+            },
+            Err(e) => return Err(Error::Io(e)),
+        }
+    }
+}
+
+/// Pure platform-parameterized classifier for transient empty-folder removal
+/// errors so Windows raw OS codes are tested on all hosts without ever
+/// misclassifying POSIX `errno 32` (`EPIPE`) on non-Windows systems (#92).
+fn is_transient_rmdir_parts(kind: std::io::ErrorKind, raw: Option<i32>, windows: bool) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::DirectoryNotEmpty
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ResourceBusy
+    ) || (windows
+        && matches!(
+            raw,
+            Some(WIN_ERROR_SHARING_VIOLATION | WIN_ERROR_LOCK_VIOLATION | WIN_ERROR_DIR_NOT_EMPTY)
+        ))
+}
+
+/// Whether `err` from removing an empty created directory may be a transient
+/// Windows delete-pending or antivirus/indexer sharing/access lock (#92).
+fn is_transient_rmdir_error(err: &std::io::Error) -> bool {
+    is_transient_rmdir_parts(err.kind(), err.raw_os_error(), cfg!(windows))
+}
+
+/// Remove `dirs` deepest-first, retrying briefly on transient Windows
+/// delete-pending / sharing errors within `RMDIR_RETRY_BUDGET` while skipping
+/// ancestors of directories that remained non-empty and never panicking (#92).
+fn remove_created_dirs_with_retry<R, S>(dirs: &[PathBuf], mut rmdir: R, mut sleep: S)
+where
+    R: FnMut(&Path) -> std::io::Result<()>,
+    S: FnMut(Duration),
+{
+    let mut budget = RMDIR_RETRY_BUDGET;
+    let mut kept: HashSet<&Path> = HashSet::new();
+    for dir in dirs.iter().rev() {
+        if kept.contains(dir.as_path()) {
+            if let Some(parent) = dir.parent() {
+                kept.insert(parent);
+            }
+            continue;
+        }
+        let mut delays = FS_RETRY_DELAYS.iter().copied();
+        let removed = loop {
+            match rmdir(dir) {
+                Ok(()) => break true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break true,
+                Err(e) if is_transient_rmdir_error(&e) => {
+                    match delays.next().filter(|d| *d <= budget) {
+                        Some(delay) => {
+                            budget = budget.saturating_sub(delay);
+                            sleep(delay);
+                        }
+                        None => break false,
+                    }
+                }
+                Err(_) => break false,
+            }
+        };
+        if !removed && let Some(parent) = dir.parent() {
+            kept.insert(parent);
+        }
+    }
+}
+
+fn remove_created_dirs(dirs: &[PathBuf]) {
+    remove_created_dirs_with_retry(dirs, |d| std::fs::remove_dir(d), std::thread::sleep);
+}
+
+#[cfg(test)]
+fn probe_destination_with_unlink<U>(dir: &Path, unlink: U) -> Result<()>
+where
+    U: FnMut(&Path) -> std::io::Result<()>,
+{
+    probe_destination_with_retry(dir, unlink, std::thread::sleep)
 }
 
 #[cfg(test)]
@@ -1659,8 +2736,473 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(s, Err(Error::Cancelled(_))), "{s:?}");
+        assert!(
+            matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "{s:?}"
+        );
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sender and receiver over a relay stand-in that forwards up to 16
+    /// sender datagrams per millisecond (~9 MB/s): slow enough to catch a
+    /// multi-megabyte transfer in flight, without queueing > 2 s of packets
+    /// behind Tokio's 1 ms timer wheel.
+    async fn paced_pair() -> (quinn::Connection, quinn::Connection) {
+        use crate::transport::{
+            EndpointKey, Paths, endpoint, receiver_connection, sender_connection,
+        };
+        use std::net::{SocketAddr, UdpSocket};
+
+        let (ka, kb) = (
+            EndpointKey::generate().unwrap(),
+            EndpointKey::generate().unwrap(),
+        );
+        let sa = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let sb = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let (sender, pa, _) = endpoint(sa, &ka, &kb.public()).unwrap();
+        let (receiver, pb, _) = endpoint(sb, &kb, &ka.public()).unwrap();
+        let (mut a_out, a_in, mut b_out, b_in) =
+            (pa.outgoing, pa.incoming, pb.outgoing, pb.incoming);
+        tokio::spawn(async move {
+            while let Some(first) = a_out.recv().await {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let _ = b_in.send(first).await;
+                for _ in 1..16 {
+                    let Ok(d) = a_out.try_recv() else { break };
+                    let _ = b_in.send(d).await;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(d) = b_out.recv().await {
+                let _ = a_in.send(d).await;
+            }
+        });
+        let gate = crate::relay::Gate::default();
+        gate.open();
+        let paths = Paths {
+            direct: Vec::new(),
+            relay: Some(gate),
+            relay_only: true,
+        };
+        let wait = Duration::from_secs(10);
+        let recv_side = async {
+            let conn = receiver_connection(&receiver, &paths, wait).await.unwrap();
+            let (mut send, _recv) = conn.open_bi().await.unwrap();
+            send.write_all(b"x").await.unwrap();
+            (conn, send)
+        };
+        let send_side = async { sender_connection(&sender, &paths, wait).await.unwrap() };
+        let ((receiver_conn, _ctl), (sender_conn, _send, _recv)) =
+            tokio::join!(recv_side, send_side);
+        (sender_conn, receiver_conn)
+    }
+
+    /// The sender stops mid-transfer (#359): both sides end within 2 s, the
+    /// receiver hears `Cancelled("stopped")` rather than a connection error,
+    /// and partial files and created folders are removed.
+    #[tokio::test]
+    async fn sender_stops_while_sending() {
+        let (sender, receiver) = paced_pair().await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dir = std::env::temp_dir().join(format!("td-sstop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, dest) = (dir.join("src"), dir.join("dest"));
+        std::fs::create_dir_all(src.join("f")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        for n in 0..3 {
+            std::fs::write(src.join("f").join(format!("{n}.bin")), vec![2u8; 6 << 20]).unwrap();
+        }
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let stop = Stop::new();
+        let send = {
+            let (sender, stop) = (sender.clone(), stop.clone());
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &stop,
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let on_receive: Progress = {
+            let started = Arc::clone(&started);
+            Arc::new(move |n, _| {
+                if n >= 1 << 20 {
+                    started.notify_one();
+                }
+            })
+        };
+        let recv = tokio::spawn(async move {
+            accept(&receiver, rchan, offer, &dest, on_receive, &Stop::new()).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), started.notified())
+            .await
+            .unwrap();
+        let stopped_at = tokio::time::Instant::now();
+        stop.stop();
+        let s = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(s, Err(Error::Stopped)), "{s:?}");
+        let r = tokio::time::timeout(Duration::from_secs(2), recv)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(r, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "{r:?}"
+        );
+        assert!(stopped_at.elapsed() < Duration::from_secs(2));
+        assert_eq!(std::fs::read_dir(dir.join("dest")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #512, #555: when the receiver's cancel and initial `CONNECTION_CLOSE`
+    /// are lost and the receiver's connection finishes draining (three probe
+    /// timeouts) before the sender's next packet arrives, the sender still
+    /// hears that the receiver stopped instead of getting a stateless reset
+    /// (`Error::Connect("reset by peer")`).
+    #[tokio::test]
+    async fn receiver_stops_when_stop_packets_are_lost() {
+        let crate::transport::testing::CuttableDirect {
+            sender_conn: sender,
+            receiver_conn: receiver,
+            sender_ep: _sender_ep,
+            receiver_ep,
+            sender_cut: _sender_cut,
+            receiver_cut,
+            sender_fallback,
+            receiver_fallback,
+        } = crate::transport::testing::over_cuttable_direct().await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        std::fs::create_dir_all(src.join("f")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(src.join("f").join("0.bin"), vec![1u8; 1 << 20]).unwrap();
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files_on(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                    Some(&sender_fallback),
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let stop = Stop::new();
+        receiver_cut.trip_both_after_incoming(256 << 10);
+        {
+            let (cut, stop) = (receiver_cut.clone(), stop.clone());
+            tokio::spawn(async move {
+                cut.tripped().await;
+                stop.stop();
+            });
+        }
+        let r = accept_on(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &stop,
+            Some(&receiver_fallback),
+        )
+        .await;
+        assert!(matches!(r, Err(Error::Stopped)), "{r:?}");
+        drop(receiver);
+        tokio::time::timeout(Duration::from_secs(5), receiver_ep.wait_idle())
+            .await
+            .unwrap();
+        receiver_cut.set(false, false);
+        let s = tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "{s:?}"
+        );
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+    }
+
+    /// Symmetric case of `receiver_stops_when_stop_packets_are_lost`: the
+    /// sender stops while its outgoing datagrams are lost, its connection
+    /// finishes draining, and the receiver's next packet still gets the
+    /// saved `CONNECTION_CLOSE` instead of a stateless reset (#512, #555).
+    #[tokio::test]
+    async fn sender_stops_when_stop_packets_are_lost() {
+        let crate::transport::testing::CuttableDirect {
+            sender_conn: sender,
+            receiver_conn: receiver,
+            sender_ep,
+            receiver_ep: _receiver_ep,
+            sender_cut,
+            receiver_cut: _receiver_cut,
+            sender_fallback,
+            receiver_fallback,
+        } = crate::transport::testing::over_cuttable_direct().await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        std::fs::create_dir_all(src.join("f")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(src.join("f").join("0.bin"), vec![1u8; 1 << 20]).unwrap();
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let stop = Stop::new();
+        let send = {
+            let (sender, stop) = (sender.clone(), stop.clone());
+            tokio::spawn(async move {
+                send_files_on(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &stop,
+                    Some(&sender_fallback),
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        sender_cut.trip_outgoing_after(256 << 10);
+        {
+            let (cut, stop) = (sender_cut.clone(), stop.clone());
+            tokio::spawn(async move {
+                cut.tripped().await;
+                stop.stop();
+            });
+        }
+        let recv_dest = dest.clone();
+        let recv = tokio::spawn(async move {
+            accept_on(
+                &receiver,
+                rchan,
+                offer,
+                &recv_dest,
+                Arc::new(|_, _| {}),
+                &Stop::new(),
+                Some(&receiver_fallback),
+            )
+            .await
+        });
+        let s = tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(s, Err(Error::Stopped)), "{s:?}");
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(5), sender_ep.wait_idle())
+            .await
+            .unwrap();
+        sender_cut.set(false, false);
+        let r = tokio::time::timeout(Duration::from_secs(10), recv)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(r, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "{r:?}"
+        );
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+    }
+
+    /// If the peer already sent `STOP_SENDING` on the control stream before
+    /// `tell_stopped` writes `Control::Cancel`, `WriteError::Stopped` still
+    /// counts as heard so post-drain linger is not armed (#555).
+    #[tokio::test]
+    async fn tell_stopped_does_not_linger_when_peer_already_stopped_control_stream() {
+        let crate::transport::testing::CuttableDirect {
+            sender_conn: sender,
+            receiver_conn: receiver,
+            sender_ep: _sender_ep,
+            receiver_ep: _receiver_ep,
+            sender_cut: _sender_cut,
+            receiver_cut: _receiver_cut,
+            sender_fallback,
+            receiver_fallback: _receiver_fallback,
+        } = crate::transport::testing::over_cuttable_direct().await;
+        let (mut schan, mut rchan, _skeys, _scert) = secure_pair(&sender, &receiver).await;
+        rchan.recv.stop(0u32.into()).unwrap();
+        // Wait for the peer's `STOP_SENDING` frame to reach `schan.send`
+        // before `tell_stopped` writes to it.
+        assert!(matches!(schan.send.stopped().await, Ok(Some(_))));
+        let err = tell_stopped(
+            &sender,
+            Some(&sender_fallback),
+            &mut schan.sealer,
+            &mut schan.send,
+            [9u8; 16],
+        )
+        .await;
+        assert!(matches!(err, Error::Stopped));
+        assert!(!sender_fallback.lingers());
+    }
+
+    /// Aborting `accept` mid-receive (as `linux/src/quit.rs` does when a
+    /// stopped transfer exceeds its 1.5 s quit budget) removes partial `.part`
+    /// files and empty created folders before the task's drop completes (#528).
+    #[tokio::test]
+    async fn aborted_accept_removes_partial_files_and_created_dirs() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(2)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dir = std::env::temp_dir().join(format!("td-rabort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, dest) = (dir.join("src"), dir.join("dest"));
+        std::fs::create_dir_all(src.join("f").join("sub")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(src.join("f").join("sub").join("0.bin"), vec![7u8; 4 << 20]).unwrap();
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let wrote = Arc::new(tokio::sync::Notify::new());
+        let on_receive: Progress = {
+            let wrote = Arc::clone(&wrote);
+            Arc::new(move |n, _| {
+                if n >= 512 << 10 {
+                    wrote.notify_one();
+                }
+            })
+        };
+        let dest_in_task = dest.clone();
+        let recv_task = tokio::spawn(async move {
+            accept(
+                &receiver,
+                rchan,
+                offer,
+                &dest_in_task,
+                on_receive,
+                &Stop::new(),
+            )
+            .await
+        });
+        wrote.notified().await;
+        recv_task.abort();
+        let join_err = recv_task.await.unwrap_err();
+        assert!(join_err.is_cancelled());
+        // Right when the aborted `accept` task finishes unwinding (before any
+        // detached child tasks may have finished unwinding on other threads),
+        // neither `.totaldrop-*.part` nor created folders may remain in `dest`.
+        let remaining: Vec<_> = std::fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "left behind in dest after abort: {remaining:?}"
+        );
+        send.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When a multi-file receive is stopped and aborted after one file has
+    /// already been verified and placed, that whole file stays while the
+    /// in-flight `.part` file and its empty folder are removed (#528).
+    #[tokio::test]
+    async fn aborted_accept_keeps_whole_placed_files_and_removes_partials() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(2)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dir = std::env::temp_dir().join(format!("td-rabort-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, dest) = (dir.join("src"), dir.join("dest"));
+        std::fs::create_dir_all(src.join("f").join("00_done")).unwrap();
+        std::fs::create_dir_all(src.join("f").join("01_pending")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let small = vec![3u8; 4096];
+        std::fs::write(src.join("f").join("00_done").join("a.bin"), &small).unwrap();
+        std::fs::write(
+            src.join("f").join("01_pending").join("b.bin"),
+            vec![9u8; 4 << 20],
+        )
+        .unwrap();
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let placed_small = dest.join("f").join("00_done").join("a.bin");
+        let on_receive: Progress = {
+            let (ready, placed_small) = (Arc::clone(&ready), placed_small.clone());
+            Arc::new(move |n, _| {
+                if n >= (512 << 10) && placed_small.exists() {
+                    ready.notify_one();
+                }
+            })
+        };
+        let stop = Stop::new();
+        let stop_in_task = stop.clone();
+        let dest_in_task = dest.clone();
+        let recv_task = tokio::spawn(async move {
+            accept(
+                &receiver,
+                rchan,
+                offer,
+                &dest_in_task,
+                on_receive,
+                &stop_in_task,
+            )
+            .await
+        });
+        ready.notified().await;
+        stop.stop();
+        tokio::task::yield_now().await;
+        recv_task.abort();
+        let _ = recv_task.await;
+        assert_eq!(std::fs::read(&placed_small).unwrap(), small);
+        assert!(
+            !dest.join("f").join("01_pending").exists(),
+            "empty pending folder or .part file remained"
+        );
+        send.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2020,5 +3562,2157 @@ mod tests {
         // The probe leaves nothing behind.
         assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let mut tag = [0u8; 6];
+        getrandom::fill(&mut tag).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "td-455-{label}-{}",
+            tag.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// #455: directory creation runs on `spawn_blocking` rather than stalling
+    /// a single-threaded async executor, checks `stop` between directories,
+    /// cleans up directories already created, and tells the sender.
+    #[test]
+    fn directory_creation_runs_off_the_async_thread_and_stops_cleanly() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let runtime_thread = std::thread::current().id();
+        let base = temp_test_dir("dirs");
+        let dest = base.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        rt.block_on(async {
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let entries = vec![
+                bytes_entry(
+                    &["dir_a", "sub", "one.bin"],
+                    b"hello",
+                    *blake3::hash(b"hello").as_bytes(),
+                ),
+                bytes_entry(
+                    &["dir_b", "sub", "two.bin"],
+                    b"world",
+                    *blake3::hash(b"world").as_bytes(),
+                ),
+            ];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let stop = Stop::new();
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+            let dirs_created = Arc::new(AtomicU64::new(0));
+            let ran_off_async_thread = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let stopper = {
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    entered_rx.await.unwrap();
+                    stop.stop();
+                    resume_tx.send(()).unwrap();
+                })
+            };
+
+            let dirs_seen = Arc::clone(&dirs_created);
+            let off_thread = Arc::clone(&ran_off_async_thread);
+            let mut entered_tx = Some(entered_tx);
+            let r = accept_with_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &stop,
+                None,
+                |p| fs4::available_space(p),
+                probe_destination_writable,
+                move |_dir| {
+                    let seen = dirs_seen.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                    off_thread.store(
+                        std::thread::current().id() != runtime_thread,
+                        Ordering::SeqCst,
+                    );
+                    if seen == 2
+                        && let Some(tx) = entered_tx.take()
+                    {
+                        let _ = tx.send(());
+                        assert!(
+                            resume_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                            "directory creation blocked the single-threaded async runtime"
+                        );
+                    }
+                },
+            )
+            .await;
+
+            stopper.await.unwrap();
+            assert!(
+                ran_off_async_thread.load(Ordering::SeqCst),
+                "directory creation ran on the async runtime thread"
+            );
+            assert_eq!(
+                dirs_created.load(Ordering::SeqCst),
+                2,
+                "stop did not halt directory creation before dir_b"
+            );
+            assert!(
+                matches!(r, Err(Error::Stopped)),
+                "expected Stopped, got {r:?}"
+            );
+            let s = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+                "expected Cancelled(\"stopped\"), got {s:?}"
+            );
+            assert_eq!(
+                std::fs::read_dir(&dest).unwrap().count(),
+                0,
+                "created directory was not removed on stop"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #455: pressing stop while a directory syscall is still hung notifies
+    /// the sender immediately via `tokio::select!` without waiting for the
+    /// blocking syscall to return first.
+    #[tokio::test]
+    async fn stop_notifies_sender_before_hung_directory_syscall_returns() {
+        let base = temp_test_dir("hung-stop");
+        let dest = base.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let entries = vec![bytes_entry(
+            &["dir_a", "one.bin"],
+            b"hello",
+            *blake3::hash(b"hello").as_bytes(),
+        )];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let stop = Stop::new();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+
+        let recv_task = {
+            let receiver = receiver.clone();
+            let dest_clone = dest.clone();
+            let stop_clone = stop.clone();
+            let mut entered_tx = Some(entered_tx);
+            tokio::spawn(async move {
+                accept_with_hooks(
+                    &receiver,
+                    rchan,
+                    offer,
+                    &dest_clone,
+                    Arc::new(|_, _| {}),
+                    &stop_clone,
+                    None,
+                    |p| fs4::available_space(p),
+                    probe_destination_writable,
+                    move |_dir| {
+                        if let Some(tx) = entered_tx.take() {
+                            let _ = tx.send(());
+                            assert!(
+                                resume_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                                "hung directory syscall was never resumed"
+                            );
+                        }
+                    },
+                )
+                .await
+            })
+        };
+
+        entered_rx.await.unwrap();
+        // Trigger stop while `on_dir` is still blocked on `resume_rx`.
+        stop.stop();
+        // Prove the sender receives Control::Cancel("stopped") BEFORE the
+        // hung syscall is unblocked!
+        let s = tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "expected sender to hear Cancelled(\"stopped\") while syscall is hung, got {s:?}"
+        );
+
+        // Now unblock the hung syscall and verify receiver cleanup completes.
+        resume_tx.send(()).unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(5), recv_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(r, Err(Error::Stopped)),
+            "expected Stopped, got {r:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dest).unwrap().count(),
+            0,
+            "created directory must be removed once the blocking task finishes"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #455: when free space on `dest` is less than `offer.manifest.total_size`
+    /// OR when the destination write probe fails with `StorageFull` /
+    /// `QuotaExceeded` (e.g. 0 free inodes or user quota exhausted), `accept`
+    /// rejects with `RejectReason::NoSpace`, returns `Cause::DiskFull` locally,
+    /// and creates nothing under `dest` — both when the sender closes on error
+    /// like `PreparedSend::run_with` and when the receiver immediately closes
+    /// with `b"done"` like `IncomingOffer::accept_with`.
+    #[tokio::test]
+    async fn insufficient_disk_space_rejects_with_no_space() {
+        let base = temp_test_dir("nospace");
+
+        type SpaceHook = Box<dyn FnOnce(&Path) -> std::io::Result<u64> + Send>;
+        type ProbeHook = Box<dyn FnOnce(&Path) -> Result<()> + Send>;
+        let cases: Vec<(&str, bool, SpaceHook, ProbeHook, std::io::ErrorKind)> = vec![
+            (
+                "short-bytes-sender-closes",
+                true,
+                Box::new(|_| Ok(4095)),
+                Box::new(probe_destination_writable),
+                std::io::ErrorKind::StorageFull,
+            ),
+            (
+                "short-bytes-receiver-closes-first",
+                false,
+                Box::new(|_| Ok(4095)),
+                Box::new(probe_destination_writable),
+                std::io::ErrorKind::StorageFull,
+            ),
+            (
+                "probe-storage-full",
+                true,
+                Box::new(|_| Ok(u64::MAX)),
+                Box::new(|_| {
+                    Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "no inodes left",
+                    )))
+                }),
+                std::io::ErrorKind::StorageFull,
+            ),
+            (
+                "probe-quota-exceeded",
+                true,
+                Box::new(|_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported))),
+                Box::new(|_| {
+                    Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::QuotaExceeded,
+                        "disk quota exceeded",
+                    )))
+                }),
+                std::io::ErrorKind::QuotaExceeded,
+            ),
+        ];
+
+        for (label, sender_closes_on_err, space_fn, probe_fn, expected_kind) in cases {
+            let dest = base.join(label);
+            std::fs::create_dir_all(&dest).unwrap();
+
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let payload = vec![0x5a_u8; 4096];
+            let entries = vec![bytes_entry(
+                &["album", "photo.bin"],
+                &payload,
+                *blake3::hash(&payload).as_bytes(),
+            )];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let r = send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await;
+                    if sender_closes_on_err && r.is_err() {
+                        sender.close(0u32.into(), b"failed");
+                    }
+                    r
+                })
+            };
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let r = accept_with_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &Stop::new(),
+                None,
+                space_fn,
+                probe_fn,
+                |_| {},
+            )
+            .await;
+            // Match IncomingOffer::accept_with closing right after accept returns.
+            receiver.close(0u32.into(), b"done");
+
+            let err = r.unwrap_err();
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == expected_kind),
+                "case {label}: expected {expected_kind:?} Io error, got {err:?}"
+            );
+            assert_eq!(err.cause(), crate::error::Cause::DiskFull, "case {label}");
+
+            let s = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(s, Err(Error::Rejected(RejectReason::NoSpace))),
+                "case {label}: expected Rejected(NoSpace), got {s:?}"
+            );
+            assert_eq!(
+                std::fs::read_dir(&dest).unwrap().count(),
+                0,
+                "case {label}: rejecting for low space must create nothing under dest"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #455: exact fit (`free == total_size`), 0-byte offers (`free == 0`), and
+    /// filesystems where `available_space` returns `Err` all proceed normally.
+    #[tokio::test]
+    async fn exact_space_zero_byte_and_unqueryable_filesystems_accept() {
+        let base = temp_test_dir("space-ok");
+        assert!(
+            fs4::available_space(&base).is_ok(),
+            "fs4::available_space should succeed on the temporary directory"
+        );
+
+        type SpaceHook = Box<dyn FnOnce(&Path) -> std::io::Result<u64> + Send>;
+        let cases: Vec<(&str, &[u8], SpaceHook)> = vec![
+            ("exact", b"exact-fit", Box::new(|_| Ok(9))),
+            ("zero", b"", Box::new(|_| Ok(0))),
+            (
+                "unsupported",
+                b"virtual-fs",
+                Box::new(|_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported))),
+            ),
+        ];
+
+        for (name, bytes, space_fn) in cases {
+            let dest = base.join(name);
+            std::fs::create_dir_all(&dest).unwrap();
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let entries = vec![bytes_entry(
+                &["item.bin"],
+                bytes,
+                *blake3::hash(bytes).as_bytes(),
+            )];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let received = accept_with_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &Stop::new(),
+                None,
+                space_fn,
+                probe_destination_writable,
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let sent = send.await.unwrap().unwrap();
+            assert_eq!((sent.files_ok, received.files_ok), (1, 1), "case {name}");
+            assert_eq!(std::fs::read(dest.join("item.bin")).unwrap(), bytes);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #651: the control stream is given higher QUIC priority than bulk file
+    /// streams so `Control::Cancel` preempts queued file data on busy paths.
+    #[tokio::test]
+    async fn control_stream_has_higher_priority_than_bulk_data_streams() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, rchan, _skeys, _scert) = secure_pair(&sender, &receiver).await;
+        let bulk = sender.open_uni().await.unwrap();
+        let bulk_prio = bulk.priority().unwrap();
+        assert!(
+            schan.send.priority().unwrap() > bulk_prio,
+            "sender control stream priority should exceed bulk stream priority"
+        );
+        assert!(
+            rchan.send.priority().unwrap() > bulk_prio,
+            "receiver control stream priority should exceed bulk stream priority"
+        );
+    }
+
+    /// #651: `accept` closes the QUIC connection as soon as it receives
+    /// `Control::Cancel` (without waiting for the caller's outer close), so a
+    /// stopped sender observes `peer_closed` and skips passive draining.
+    #[tokio::test]
+    async fn accept_closes_connection_immediately_on_sender_cancel() {
+        let (sender, receiver) = paced_pair().await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let base = std::env::temp_dir().join(format!(
+            "td-cancel-close-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (src, dest) = (base.join("src"), base.join("dest"));
+        std::fs::create_dir_all(src.join("f")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        for n in 0..2 {
+            std::fs::write(src.join("f").join(format!("{n}.bin")), vec![3u8; 4 << 20]).unwrap();
+        }
+        let (entries, _) = scan(&[src.join("f")]).unwrap();
+        let stop = Stop::new();
+        let send = {
+            let (sender, stop) = (sender.clone(), stop.clone());
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &stop,
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let on_receive: Progress = {
+            let started = Arc::clone(&started);
+            Arc::new(move |n, _| {
+                if n >= 512 * 1024 {
+                    started.notify_one();
+                }
+            })
+        };
+        let recv = {
+            let receiver = receiver.clone();
+            let dest = dest.clone();
+            tokio::spawn(async move {
+                accept(&receiver, rchan, offer, &dest, on_receive, &Stop::new()).await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(10), started.notified())
+            .await
+            .unwrap();
+        stop.stop();
+        let s = tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(s, Err(Error::Stopped)), "{s:?}");
+        let r = tokio::time::timeout(Duration::from_secs(5), recv)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(r, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "{r:?}"
+        );
+        assert!(
+            matches!(
+                receiver.close_reason(),
+                Some(quinn::ConnectionError::LocallyClosed)
+            ),
+            "accept should close the connection locally on cancel: {:?}",
+            receiver.close_reason()
+        );
+        assert!(
+            peer_closed(&sender),
+            "sender should see peer's close to skip passive draining: {:?}",
+            sender.close_reason()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: retargeting a destination symlink mid-transfer must never split
+    /// files across two folders or escape the originally resolved destination,
+    /// while `ReceiveReport::placed` keeps the user's spelling (`dest_link`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retargeting_destination_symlink_mid_transfer_keeps_files_in_original_folder() {
+        let base = temp_test_dir("symlink-retarget");
+        let dir_a = base.join("dir_a");
+        let dir_b = base.join("dir_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join("existing.txt"), b"old-a").unwrap();
+        std::fs::write(dir_b.join("untouched.txt"), b"old-b").unwrap();
+
+        let dest_link = base.join("dest_link");
+        std::os::unix::fs::symlink(&dir_a, &dest_link).unwrap();
+        assert_eq!(check_destination(&dest_link).unwrap(), dest_link);
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let entries = vec![
+            bytes_entry(
+                &["existing.txt"],
+                b"new-top",
+                *blake3::hash(b"new-top").as_bytes(),
+            ),
+            bytes_entry(
+                &["sub_one", "first.bin"],
+                b"first-payload",
+                *blake3::hash(b"first-payload").as_bytes(),
+            ),
+            bytes_entry(
+                &["sub_two", "second.bin"],
+                b"second-payload",
+                *blake3::hash(b"second-payload").as_bytes(),
+            ),
+        ];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let retarget_link = dest_link.clone();
+        let retarget_to = dir_b.clone();
+        let mut retargeted = false;
+        let report = accept_with_hooks(
+            &receiver,
+            rchan,
+            offer,
+            &dest_link,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            None,
+            |p| fs4::available_space(p),
+            probe_destination_writable,
+            move |_dir| {
+                if !retargeted {
+                    retargeted = true;
+                    std::fs::remove_file(&retarget_link).unwrap();
+                    std::os::unix::fs::symlink(&retarget_to, &retarget_link).unwrap();
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        let sent = send.await.unwrap().unwrap();
+        assert_eq!((sent.files_ok, report.files_ok), (3, 3));
+        assert_eq!(
+            report.placed,
+            vec![
+                dest_link.join("existing (2).txt"),
+                dest_link.join("sub_one"),
+                dest_link.join("sub_two"),
+            ]
+        );
+        assert_eq!(std::fs::read(dir_a.join("existing.txt")).unwrap(), b"old-a");
+        assert_eq!(
+            std::fs::read(dir_a.join("existing (2).txt")).unwrap(),
+            b"new-top"
+        );
+        assert_eq!(
+            std::fs::read(dir_a.join("sub_one/first.bin")).unwrap(),
+            b"first-payload"
+        );
+        assert_eq!(
+            std::fs::read(dir_a.join("sub_two/second.bin")).unwrap(),
+            b"second-payload"
+        );
+        assert_eq!(names(&dir_b), ["untouched.txt"]);
+        assert_eq!(
+            std::fs::read(dir_b.join("untouched.txt")).unwrap(),
+            b"old-b"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: once `stop.stop()` fires right before placement, zero files may be
+    /// placed at `final_path`.
+    #[tokio::test]
+    async fn no_file_placement_runs_after_stop() {
+        let base = temp_test_dir("no-place-after-stop");
+        let dest = base.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let payload = b"complete-chunk-before-stop";
+        let entries = vec![bytes_entry(
+            &["sub", "item.bin"],
+            payload,
+            *blake3::hash(payload).as_bytes(),
+        )];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let stop = Stop::new();
+        let progress_stop = stop.clone();
+        // Trigger `stop.stop()` the instant the final byte has been written to
+        // `.part`, right before sync and placement run.
+        let on_receive: Progress = Arc::new(move |done, total| {
+            if done >= total {
+                progress_stop.stop();
+            }
+        });
+        let r = accept(&receiver, rchan, offer, &dest, on_receive, &stop).await;
+        assert!(
+            matches!(r, Err(Error::Stopped)),
+            "expected Stopped, got {r:?}"
+        );
+        let s = tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+            "expected sender Cancelled(\"stopped\"), got {s:?}"
+        );
+        assert!(
+            names(&dest).is_empty(),
+            "no file or created directory may remain after stop: {:?}",
+            names(&dest)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: `probe_destination_writable` propagates unlink errors other than
+    /// `NotFound` so mounts that allow file creation without unlink fail
+    /// `check_destination` immediately instead of silently leaving probe and
+    /// `.part` files behind.
+    #[test]
+    fn destination_probe_propagates_unlink_failure() {
+        let base = temp_test_dir("probe-unlink");
+        let created_probe = std::sync::Mutex::new(None::<PathBuf>);
+        let err = probe_destination_with_unlink(&base, |p| {
+            assert!(
+                p.exists(),
+                "probe file must exist and be closed when unlinked"
+            );
+            *created_probe.lock().unwrap() = Some(p.to_path_buf());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "ACL denies delete_child",
+            ))
+        })
+        .unwrap_err();
+        if let Some(p) = created_probe.lock().unwrap().take() {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "expected PermissionDenied, got {err:?}"
+        );
+        assert_eq!(err.cause(), crate::error::Cause::NoPermission);
+
+        // `NotFound` during unlink (e.g. removed concurrently) is harmless.
+        probe_destination_with_unlink(&base, |p| {
+            std::fs::remove_file(p).unwrap();
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: transient unlink errors (Windows antivirus / search indexer locks)
+    /// recover on bounded short retries while persistent `PermissionDenied`
+    /// and non-transient errors still fail deterministically.
+    #[test]
+    fn destination_probe_retries_transient_unlink_and_fails_on_persistent_or_non_transient() {
+        let base = temp_test_dir("probe-unlink-retry");
+
+        // (a) Transient `PermissionDenied` recovers on attempt 3.
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    if attempts < 3 {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "transient antivirus lock",
+                        ))
+                    } else {
+                        std::fs::remove_file(p)
+                    }
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap();
+            assert_eq!(attempts, 3);
+            assert_eq!(
+                sleeps,
+                vec![Duration::from_millis(10), Duration::from_millis(15)]
+            );
+            assert!(
+                !probe_path.unwrap().exists(),
+                "probe file must be removed once unlink recovers"
+            );
+        }
+
+        // (a2) Transient `ResourceBusy` recovers on attempt 2.
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    if attempts == 1 {
+                        Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy))
+                    } else {
+                        std::fs::remove_file(p)
+                    }
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(sleeps, vec![Duration::from_millis(10)]);
+            assert!(!probe_path.unwrap().exists());
+        }
+
+        // (a3) Transient `PermissionDenied` followed by `NotFound` recovers.
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    if attempts == 1 {
+                        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    }
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap();
+            if let Some(p) = probe_path {
+                let _ = std::fs::remove_file(p);
+            }
+            assert_eq!(attempts, 2);
+            assert_eq!(sleeps, vec![Duration::from_millis(10)]);
+        }
+
+        // (b) Persistent `PermissionDenied` exhausts all retries and still fails.
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            let err = probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "ACL denies delete_child",
+                    ))
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap_err();
+            if let Some(p) = probe_path {
+                let _ = std::fs::remove_file(p);
+            }
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+                "expected PermissionDenied, got {err:?}"
+            );
+            assert_eq!(err.cause(), crate::error::Cause::NoPermission);
+            assert_eq!(attempts, 4);
+            assert_eq!(sleeps, FS_RETRY_DELAYS);
+        }
+
+        // (c) Non-transient error fails immediately on attempt 1 without retry.
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            let err = probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    Err(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem))
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap_err();
+            if let Some(p) = probe_path {
+                let _ = std::fs::remove_file(p);
+            }
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem),
+                "expected ReadOnlyFilesystem, got {err:?}"
+            );
+            assert_eq!(err.cause(), crate::error::Cause::ReadOnly);
+            assert_eq!(attempts, 1);
+            assert!(sleeps.is_empty());
+        }
+
+        // (d) Pure Windows/POSIX error-code classification checks.
+        assert!(is_transient_unlink_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_SHARING_VIOLATION),
+            true,
+        ));
+        assert!(is_transient_unlink_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_LOCK_VIOLATION),
+            true,
+        ));
+        assert!(!is_transient_unlink_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_DIR_NOT_EMPTY),
+            true,
+        ));
+        assert!(!is_transient_unlink_parts(
+            std::io::ErrorKind::Other,
+            Some(2),
+            true,
+        ));
+        assert!(!is_transient_unlink_parts(
+            std::io::ErrorKind::BrokenPipe,
+            Some(WIN_ERROR_SHARING_VIOLATION),
+            false,
+        ));
+        assert!(!is_transient_unlink_parts(
+            std::io::ErrorKind::Other,
+            Some(5),
+            false,
+        ));
+
+        #[cfg(not(windows))]
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            let mut probe_path = None::<PathBuf>;
+            let err = probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    probe_path = Some(p.to_path_buf());
+                    Err(std::io::Error::from_raw_os_error(
+                        WIN_ERROR_SHARING_VIOLATION,
+                    ))
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap_err();
+            if let Some(p) = probe_path {
+                let _ = std::fs::remove_file(p);
+            }
+            assert!(
+                matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+                "POSIX errno 32 (EPIPE) must not be retried as Windows sharing violation: {err:?}"
+            );
+            assert_eq!(attempts, 1);
+            assert!(sleeps.is_empty());
+        }
+
+        #[cfg(windows)]
+        {
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            probe_destination_with_retry(
+                &base,
+                |p| {
+                    attempts = attempts.saturating_add(1);
+                    if attempts < 3 {
+                        Err(std::io::Error::from_raw_os_error(
+                            WIN_ERROR_SHARING_VIOLATION,
+                        ))
+                    } else {
+                        std::fs::remove_file(p)
+                    }
+                },
+                |d| sleeps.push(d),
+            )
+            .unwrap();
+            assert_eq!(attempts, 3);
+            assert_eq!(
+                sleeps,
+                vec![Duration::from_millis(10), Duration::from_millis(15)]
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: `CreatedDirs::drop` retries transient empty-directory removal
+    /// errors deepest-first within a bounded total sleep budget, short-circuits
+    /// ancestors of non-empty folders, and never panics on persistent failure.
+    #[test]
+    fn created_dirs_drop_retries_transient_rmdir_and_bounds_non_empty_cleanup() {
+        let base = temp_test_dir("created-dirs-retry");
+
+        // (a) Transient `DirectoryNotEmpty` and `PermissionDenied` recover
+        // deepest-first on real nested temporary directories.
+        {
+            let a = base.join("nested-a");
+            let a_b = a.join("nested-b");
+            std::fs::create_dir_all(&a_b).unwrap();
+            let dirs = vec![a.clone(), a_b.clone()];
+            let mut child_attempts = 0usize;
+            let mut parent_attempts = 0usize;
+            let mut order = Vec::new();
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |dir| {
+                    order.push(dir.to_path_buf());
+                    if dir == a_b {
+                        child_attempts = child_attempts.saturating_add(1);
+                        if child_attempts < 3 {
+                            return Err(std::io::Error::from(
+                                std::io::ErrorKind::DirectoryNotEmpty,
+                            ));
+                        }
+                    } else if dir == a {
+                        parent_attempts = parent_attempts.saturating_add(1);
+                        if parent_attempts < 2 {
+                            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                        }
+                    }
+                    std::fs::remove_dir(dir)
+                },
+                |d| sleeps.push(d),
+            );
+            assert!(!a_b.exists());
+            assert!(!a.exists());
+            assert_eq!(child_attempts, 3);
+            assert_eq!(parent_attempts, 2);
+            assert_eq!(order, vec![a_b.clone(), a_b.clone(), a_b, a.clone(), a]);
+            assert_eq!(
+                sleeps,
+                vec![
+                    Duration::from_millis(10),
+                    Duration::from_millis(15),
+                    Duration::from_millis(10),
+                ]
+            );
+        }
+
+        // (b) Persistent `DirectoryNotEmpty` on child `a/b` stops after 4
+        // attempts without panic and short-circuits ancestor `a`.
+        {
+            let a = base.join("kept-a");
+            let a_b = a.join("kept-b");
+            let dirs = vec![a.clone(), a_b.clone()];
+            let mut child_attempts = 0usize;
+            let mut parent_attempts = 0usize;
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |dir| {
+                    if dir == a_b {
+                        child_attempts = child_attempts.saturating_add(1);
+                    } else if dir == a {
+                        parent_attempts = parent_attempts.saturating_add(1);
+                    }
+                    Err(std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty))
+                },
+                |d| sleeps.push(d),
+            );
+            assert_eq!(child_attempts, 4);
+            assert_eq!(parent_attempts, 0);
+            assert_eq!(sleeps, FS_RETRY_DELAYS);
+        }
+
+        // (c) Non-transient `ReadOnlyFilesystem` fails immediately without retry.
+        {
+            let dir = base.join("readonly-dir");
+            let dirs = vec![dir];
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |_| {
+                    attempts = attempts.saturating_add(1);
+                    Err(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem))
+                },
+                |d| sleeps.push(d),
+            );
+            assert_eq!(attempts, 1);
+            assert!(sleeps.is_empty());
+        }
+
+        // (d) `NotFound` is treated as already removed and parent is attempted.
+        {
+            let parent = base.join("gone-parent");
+            let child = parent.join("gone-child");
+            let dirs = vec![parent.clone(), child.clone()];
+            let mut child_attempts = 0usize;
+            let mut parent_attempts = 0usize;
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |dir| {
+                    if dir == child {
+                        child_attempts = child_attempts.saturating_add(1);
+                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    } else {
+                        parent_attempts = parent_attempts.saturating_add(1);
+                        Ok(())
+                    }
+                },
+                |d| sleeps.push(d),
+            );
+            assert_eq!(child_attempts, 1);
+            assert_eq!(parent_attempts, 1);
+            assert!(sleeps.is_empty());
+        }
+
+        // (e) `RMDIR_RETRY_BUDGET` caps total sleep across 10 non-empty sibling
+        // folders while still removing an empty sibling visited last.
+        {
+            let empty_sibling = base.join("budget-empty");
+            std::fs::create_dir_all(&empty_sibling).unwrap();
+            let mut dirs = vec![empty_sibling.clone()];
+            let mut nonempty_siblings = Vec::new();
+            for idx in 0..10usize {
+                let d = base.join(format!("budget-nonempty-{idx}"));
+                nonempty_siblings.push(d.clone());
+                dirs.push(d);
+            }
+            let mut attempted: HashSet<PathBuf> = HashSet::new();
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |dir| {
+                    attempted.insert(dir.to_path_buf());
+                    if dir == empty_sibling {
+                        std::fs::remove_dir(dir)
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty))
+                    }
+                },
+                |d| sleeps.push(d),
+            );
+            let total_sleep = sleeps
+                .iter()
+                .copied()
+                .fold(Duration::ZERO, Duration::saturating_add);
+            assert!(
+                total_sleep <= RMDIR_RETRY_BUDGET,
+                "total sleep {total_sleep:?} exceeded budget {RMDIR_RETRY_BUDGET:?}"
+            );
+            for sibling in &nonempty_siblings {
+                assert!(
+                    attempted.contains(sibling),
+                    "expected sibling {sibling:?} to be attempted at least once"
+                );
+            }
+            assert!(
+                !empty_sibling.exists(),
+                "empty sibling visited after budget exhaustion must still be removed"
+            );
+        }
+
+        // (f) Pure Windows/POSIX error-code classification checks.
+        assert!(is_transient_rmdir_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_SHARING_VIOLATION),
+            true,
+        ));
+        assert!(is_transient_rmdir_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_LOCK_VIOLATION),
+            true,
+        ));
+        assert!(is_transient_rmdir_parts(
+            std::io::ErrorKind::Other,
+            Some(WIN_ERROR_DIR_NOT_EMPTY),
+            true,
+        ));
+        assert!(!is_transient_rmdir_parts(
+            std::io::ErrorKind::Other,
+            Some(2),
+            true,
+        ));
+        assert!(!is_transient_rmdir_parts(
+            std::io::ErrorKind::BrokenPipe,
+            Some(WIN_ERROR_SHARING_VIOLATION),
+            false,
+        ));
+
+        #[cfg(windows)]
+        {
+            let win_dir = base.join("win-sharing");
+            std::fs::create_dir_all(&win_dir).unwrap();
+            let dirs = vec![win_dir.clone()];
+            let mut attempts = 0usize;
+            let mut sleeps = Vec::new();
+            remove_created_dirs_with_retry(
+                &dirs,
+                |dir| {
+                    attempts = attempts.saturating_add(1);
+                    if attempts == 1 {
+                        Err(std::io::Error::from_raw_os_error(
+                            WIN_ERROR_SHARING_VIOLATION,
+                        ))
+                    } else {
+                        std::fs::remove_dir(dir)
+                    }
+                },
+                |d| sleeps.push(d),
+            );
+            assert!(!win_dir.exists());
+            assert_eq!(attempts, 2);
+            assert_eq!(sleeps, vec![Duration::from_millis(10)]);
+        }
+
+        // (g) Real-FS `CreatedDirs` drop removes empty nested folders deepest-first
+        // and leaves a folder holding a file intact without panicking.
+        {
+            let empty_parent = base.join("real-empty-parent");
+            let empty_child = empty_parent.join("real-empty-child");
+            let non_empty = base.join("real-non-empty");
+            std::fs::create_dir_all(&empty_child).unwrap();
+            std::fs::create_dir_all(&non_empty).unwrap();
+            let kept_file = non_empty.join("placed.txt");
+            std::fs::write(&kept_file, b"ok").unwrap();
+            let state = Arc::new(ReceiveShared::default());
+            state.lock().dirs = vec![non_empty.clone(), empty_parent.clone(), empty_child.clone()];
+            let created = ReceiveCleanup::new(state);
+            drop(created);
+            assert!(!empty_child.exists());
+            assert!(!empty_parent.exists());
+            assert!(non_empty.exists());
+            assert!(kept_file.exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: stopping right after the secure handshake finishes (before offer /
+    /// accept) returns `Error::Stopped` on the stopping side and
+    /// `Error::Cancelled("stopped")` on the peer without leaking an offer or
+    /// raising a protocol error.
+    #[tokio::test]
+    async fn stopping_right_after_handshake_finishes() {
+        // Case 1: sender stops right after handshake finishes.
+        {
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let stop = Stop::new();
+            stop.stop();
+            let entries = vec![bytes_entry(
+                &["secret.txt"],
+                b"hello",
+                *blake3::hash(b"hello").as_bytes(),
+            )];
+            let (sent, offered) = tokio::join!(
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &stop,
+                ),
+                receive_offer(&mut rchan, &scert),
+            );
+            assert!(
+                matches!(sent, Err(Error::Stopped)),
+                "expected sender Stopped, got {sent:?}"
+            );
+            assert!(
+                matches!(offered, Err(Error::Cancelled(ref r)) if r == "stopped"),
+                "expected receiver Cancelled(\"stopped\"), got {offered:?}"
+            );
+        }
+
+        // Case 2: receiver stops right after receiving the offer (before accept/decline).
+        {
+            let base = temp_test_dir("stop-after-handshake-recv");
+            let dest = base.join("dest");
+            std::fs::create_dir_all(&dest).unwrap();
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let entries = vec![bytes_entry(
+                &["secret.txt"],
+                b"hello",
+                *blake3::hash(b"hello").as_bytes(),
+            )];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let stop = Stop::new();
+            stop.stop();
+            let recv_res = accept(&receiver, rchan, offer, &dest, Arc::new(|_, _| {}), &stop).await;
+            assert!(
+                matches!(recv_res, Err(Error::Stopped)),
+                "expected receiver Stopped, got {recv_res:?}"
+            );
+            let sent = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(sent, Err(Error::Cancelled(ref r)) if r == "stopped"),
+                "expected sender Cancelled(\"stopped\"), got {sent:?}"
+            );
+            assert!(names(&dest).is_empty());
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    /// #92: if one file's placement has already begun when `stop.stop()` fires,
+    /// `accept` notifies the sender without waiting on that placement, waits
+    /// for the in-flight placement task to finish before returning, and never
+    /// starts placing any subsequent file.
+    #[tokio::test]
+    async fn accept_waits_for_in_flight_placement_and_blocks_subsequent_placements() {
+        let base = temp_test_dir("inflight-place-stop");
+        let dest = base.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(10)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        // `first.bin` is a single 3-byte frame and reaches `hook` first while
+        // `second.bin` (two chunks over the 10 ms link) is still arriving; once
+        // `first.bin` enters `hook`, `stop.stop()` fires so `second.bin` must
+        // neither be placed nor leave any `.part` or empty directory behind.
+        let second_payload = vec![0x7a_u8; 1_100_000];
+        let entries = vec![
+            bytes_entry(&["first.bin"], b"one", *blake3::hash(b"one").as_bytes()),
+            bytes_entry(
+                &["nested", "second.bin"],
+                &second_payload,
+                *blake3::hash(&second_payload).as_bytes(),
+            ),
+        ];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let stop = Stop::new();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+        let resume_rx = std::sync::Mutex::new(Some(resume_rx));
+        let place_calls = Arc::new(AtomicU64::new(0));
+        let place_calls_hook = Arc::clone(&place_calls);
+
+        let hook: PlacementHook = Arc::new(move || {
+            let call = place_calls_hook.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let rx = resume_rx.lock().unwrap().take().unwrap();
+                assert!(
+                    rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                    "in-flight placement was never resumed"
+                );
+            }
+            Ok(())
+        });
+
+        let recv_task = {
+            let receiver = receiver.clone();
+            let dest_clone = dest.clone();
+            let stop_clone = stop.clone();
+            tokio::spawn(async move {
+                accept_with_all_hooks(
+                    &receiver,
+                    rchan,
+                    offer,
+                    &dest_clone,
+                    Arc::new(|_, _| {}),
+                    &stop_clone,
+                    None,
+                    |p| fs4::available_space(p),
+                    probe_destination_writable,
+                    |_| {},
+                    Some(hook),
+                )
+                .await
+            })
+        };
+
+        entered_rx.await.unwrap();
+        stop.stop();
+
+        // Sender hears `Cancelled("stopped")` while the first placement is
+        // still blocked inside `hook`.
+        let sent = tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(sent, Err(Error::Cancelled(ref r)) if r == "stopped"),
+            "expected sender Cancelled(\"stopped\"), got {sent:?}"
+        );
+        // `accept` must NOT return while the in-flight placement task is still
+        // running.
+        tokio::task::yield_now().await;
+        assert!(
+            !recv_task.is_finished(),
+            "accept returned while an in-flight placement task was still running"
+        );
+
+        resume_tx.send(()).unwrap();
+        let recv_res = tokio::time::timeout(Duration::from_secs(5), recv_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(recv_res, Err(Error::Stopped)),
+            "expected Stopped, got {recv_res:?}"
+        );
+        assert_eq!(
+            place_calls.load(Ordering::SeqCst),
+            1,
+            "no second placement may run once stop has fired"
+        );
+        // `first.bin` finished its already-started placement, while `nested/`
+        // had its `.part` file unlinked on the tracked task BEFORE `CreatedDirs`
+        // removed `nested/`.
+        assert_eq!(names(&dest), ["first.bin"]);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: when a stream task observes `stop` first and sends
+    /// `Err(Error::Stopped)` on `result_tx` before `stop.stopped()` wins
+    /// `select!` (as well as when `stop.stop()` races across concurrent streams,
+    /// and when parallel streams place files concurrently without serializing on
+    /// a `Mutex`), `accept` always runs `tell_stopped` (notifying the sender
+    /// with `Error::Cancelled("stopped")`) and removes all `.part` files and
+    /// empty created folders.
+    #[tokio::test]
+    async fn stream_stopped_result_always_notifies_sender_and_cleans_dirs() {
+        let base = temp_test_dir("stream-stopped-notify");
+
+        // 1. Deterministic `Some(r) = result_rx.recv() => Err(Error::Stopped)`
+        //    branch: `stop.stopped()` remains `Pending` when the stream sends
+        //    `Err(Error::Stopped)` onto `result_tx`, reproducing the exact
+        //    window where a stream task observes `stop` first. Without the
+        //    `Err(Error::Stopped)` guard on `result_rx`, `accept` would fall
+        //    into `cancel_or` (skipping `tell_stopped` so the sender hangs).
+        {
+            let dest = base.join("deterministic-result-rx");
+            std::fs::create_dir_all(&dest).unwrap();
+
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let second_payload = vec![0x33_u8; 512 * 1024];
+            let entries = vec![
+                bytes_entry(
+                    &["a", "one.bin"],
+                    b"first",
+                    *blake3::hash(b"first").as_bytes(),
+                ),
+                bytes_entry(
+                    &["b", "two.bin"],
+                    &second_payload,
+                    *blake3::hash(&second_payload).as_bytes(),
+                ),
+            ];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let stop = Stop::new();
+            let hook: PlacementHook = Arc::new(|| Err(Error::Stopped));
+            let r = accept_with_all_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &stop,
+                None,
+                |p| fs4::available_space(p),
+                probe_destination_writable,
+                |_| {},
+                Some(hook),
+            )
+            .await;
+            assert!(
+                matches!(r, Err(Error::Stopped)),
+                "expected receiver Stopped on result_rx branch, got {r:?}"
+            );
+            let s = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+                "expected sender Cancelled(\"stopped\") on result_rx branch, got {s:?}"
+            );
+            assert!(
+                names(&dest).is_empty(),
+                "both `a/` and `b/` and their `.part` files must be removed, got {:?}",
+                names(&dest)
+            );
+        }
+
+        // 2. End-to-end `Stop::stop()` race across concurrent streams.
+        for round in 0..5_u32 {
+            let dest = base.join(format!("race-{round}"));
+            std::fs::create_dir_all(&dest).unwrap();
+
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let entries = vec![
+                bytes_entry(&["a", "one.bin"], b"", *blake3::hash(b"").as_bytes()),
+                bytes_entry(&["b", "two.bin"], b"", *blake3::hash(b"").as_bytes()),
+            ];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let stop = Stop::new();
+            let stop_hook = stop.clone();
+            let calls = Arc::new(AtomicU64::new(0));
+            let calls_hook = Arc::clone(&calls);
+            let hook: PlacementHook = Arc::new(move || {
+                if calls_hook.fetch_add(1, Ordering::SeqCst) == 0 {
+                    stop_hook.stop();
+                }
+                Ok(())
+            });
+            let r = accept_with_all_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &stop,
+                None,
+                |p| fs4::available_space(p),
+                probe_destination_writable,
+                |_| {},
+                Some(hook),
+            )
+            .await;
+            assert!(
+                matches!(r, Err(Error::Stopped)),
+                "round {round}: expected receiver Stopped, got {r:?}"
+            );
+            let s = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(s, Err(Error::Cancelled(ref reason)) if reason == "stopped"),
+                "round {round}: expected sender Cancelled(\"stopped\"), got {s:?}"
+            );
+            for entry_name in names(&dest) {
+                let sub = dest.join(&entry_name);
+                assert!(
+                    !names(&sub).is_empty(),
+                    "round {round}: empty directory {entry_name:?} leaked after stop"
+                );
+            }
+        }
+
+        // 3. Parallel placements run concurrently without serializing on a Mutex:
+        //    stream 0 waits inside `hook` until stream 1 enters `hook` too.
+        {
+            let dest = base.join("parallel-placements");
+            std::fs::create_dir_all(&dest).unwrap();
+
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let entries = vec![
+                bytes_entry(&["one.bin"], b"alpha", *blake3::hash(b"alpha").as_bytes()),
+                bytes_entry(&["two.bin"], b"bravo", *blake3::hash(b"bravo").as_bytes()),
+            ];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let (second_tx, second_rx) = std::sync::mpsc::channel::<()>();
+            let second_tx = std::sync::Mutex::new(Some(second_tx));
+            let second_rx = std::sync::Mutex::new(Some(second_rx));
+            let entered = Arc::new(AtomicU64::new(0));
+            let entered_hook = Arc::clone(&entered);
+            let hook: PlacementHook = Arc::new(move || {
+                let n = entered_hook.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let rx = second_rx.lock().unwrap().take().unwrap();
+                    assert!(
+                        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                        "placements were serialized instead of running concurrently"
+                    );
+                } else if n == 1
+                    && let Some(tx) = second_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(());
+                }
+                Ok(())
+            });
+            let report = accept_with_all_hooks(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &Stop::new(),
+                None,
+                |p| fs4::available_space(p),
+                probe_destination_writable,
+                |_| {},
+                Some(hook),
+            )
+            .await
+            .unwrap();
+            let sent = send.await.unwrap().unwrap();
+            assert_eq!((sent.files_ok, report.files_ok), (2, 2));
+            assert_eq!(names(&dest), ["one.bin", "two.bin"]);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #92: when the receiver never answers an offer, `send_files` keeps the
+    /// QUIC session alive via keep-alives and times out right at
+    /// `DECISION_TIMEOUT` (10 minutes) with `RECEIVER_DID_NOT_ANSWER`, verified
+    /// deterministically in milliseconds via `tokio::time::pause`.
+    #[tokio::test]
+    async fn decision_timeout_fires_after_ten_minutes_with_paused_clock() {
+        tokio::time::pause();
+        let wall = std::time::Instant::now();
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let entries = vec![bytes_entry(
+            &["doc.txt"],
+            b"waiting",
+            *blake3::hash(b"waiting").as_bytes(),
+        )];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let _offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        tokio::task::yield_now().await;
+
+        // Step virtual time in 1-second increments up to 9m59s so 2-second QUIC
+        // keep-alives traverse the simulated 1 ms link without tripping the
+        // 30-second QUIC idle timeout.
+        for _ in 0..599 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        tokio::task::yield_now().await;
+        assert!(
+            !send.is_finished(),
+            "decision timeout must not fire before 10 minutes"
+        );
+
+        for _ in 0..2 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let res = send.await.unwrap();
+        assert!(
+            matches!(res, Err(Error::Connect(ref m)) if m == crate::error::msg::RECEIVER_DID_NOT_ANSWER),
+            "expected RECEIVER_DID_NOT_ANSWER, got {res:?}"
+        );
+        assert!(
+            wall.elapsed() < Duration::from_secs(5),
+            "paused-clock test took {:?}",
+            wall.elapsed()
+        );
+    }
+
+    /// #92: when `conn.close(0, b"stopped")` overtakes `Control::Cancel` so no
+    /// `Control::Cancel` frame ever reaches the peer (meaning `cancel_or`
+    /// cannot rescue it from a control message), both `send_files` and
+    /// `accept` / `accept_text` still report `Error::Cancelled("stopped")`.
+    #[tokio::test]
+    async fn close_overtaking_cancel_reports_cancelled_without_cancel_or() {
+        // 1. Receiver queues Cancel and immediately closes without waiting for
+        //    `send.stopped()`, and also closes mid-transfer without sending
+        //    Cancel at all; `send_files` reports `Cancelled("stopped")`.
+        for send_cancel_frame in [true, false] {
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(20)).await;
+            let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let payload = vec![0x42_u8; 64 * 1024];
+            let entries = vec![bytes_entry(
+                &["a.bin"],
+                &payload,
+                *blake3::hash(&payload).as_bytes(),
+            )];
+            let send = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    send_files(
+                        &sender,
+                        schan,
+                        &skeys,
+                        entries,
+                        false,
+                        Arc::new(|_, _| {}),
+                        &Stop::new(),
+                    )
+                    .await
+                })
+            };
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let tid = offer.transfer_id();
+            if send_cancel_frame {
+                // Queue Cancel and immediately close: Quinn drops unsent stream
+                // data on `conn.close`, so `CONNECTION_CLOSE(b"stopped")`
+                // overtakes the `Control::Cancel` frame.
+                let _ = send_control(
+                    &mut rchan.sealer,
+                    &mut rchan.send,
+                    &Control::Cancel {
+                        transfer_id: tid,
+                        reason: "stopped".into(),
+                    },
+                )
+                .await;
+                receiver.close(0u32.into(), b"stopped");
+            } else {
+                // Accept so `send_files` enters the data-stream loop, then
+                // close with `b"stopped"` and no `Control::Cancel` at all.
+                send_control(
+                    &mut rchan.sealer,
+                    &mut rchan.send,
+                    &Control::Accept {
+                        transfer_id: tid,
+                        wanted: vec![(0, Vec::new())],
+                        progress: false,
+                    },
+                )
+                .await
+                .unwrap();
+                let mut uni = receiver.accept_uni().await.unwrap();
+                expect_frame(&mut uni, 1024).await.unwrap();
+                receiver.close(0u32.into(), b"stopped");
+            }
+            let sent = tokio::time::timeout(Duration::from_secs(5), send)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(sent, Err(Error::Cancelled(ref r)) if r == "stopped"),
+                "send_cancel_frame={send_cancel_frame}: expected Cancelled(\"stopped\"), got {sent:?}"
+            );
+        }
+
+        // 2. Sender closes with `b"stopped"` while receiver is in `accept`
+        //    (mid-stream, with no `Control::Cancel` sent at all, so `cancel_or`
+        //    sees no `Control::Cancel` message) and in `accept_text`.
+        {
+            let base = temp_test_dir("close-overtakes-cancel");
+            let dest = base.join("dest");
+            std::fs::create_dir_all(&dest).unwrap();
+
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(5)).await;
+            let (mut schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let payload = vec![0x24_u8; 64 * 1024];
+            let entry = Entry {
+                path: vec!["half.bin".into()],
+                kind: EntryKind::File,
+                size: payload.len() as u64,
+                hash: Some(*blake3::hash(&payload).as_bytes()),
+                mtime: None,
+            };
+            let tid = [9u8; 16];
+            let ck = ContentKey::generate().unwrap();
+            let manifest = Manifest {
+                transfer_id: tid,
+                entries: vec![entry],
+                total_size: payload.len() as u64,
+                chunk_size: limits::CHUNK_SIZE,
+            };
+            let signature = skeys.sign(&manifest.signed_bytes());
+            send_control(
+                &mut schan.sealer,
+                &mut schan.send,
+                &Control::Offer {
+                    manifest,
+                    content_key: (*ck.as_bytes()).into(),
+                    signature,
+                    progress: false,
+                    text: false,
+                },
+            )
+            .await
+            .unwrap();
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let peer_task = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let msg = recv_control(&mut schan.opener, &mut schan.recv)
+                        .await
+                        .unwrap();
+                    assert!(matches!(msg, Control::Accept { .. }));
+                    // Open a data stream and write only the header so the
+                    // receiver is mid-stream, then close with `b"stopped"` and
+                    // NO `Control::Cancel` message at all.
+                    let mut uni = sender.open_uni().await.unwrap();
+                    let header = DataHeader {
+                        transfer_id: tid,
+                        entry: 0,
+                        first_chunk: 0,
+                    };
+                    write_frame(&mut uni, &header.encode()).await.unwrap();
+                    sender.close(0u32.into(), b"stopped");
+                })
+            };
+
+            let recv_res = accept(
+                &receiver,
+                rchan,
+                offer,
+                &dest,
+                Arc::new(|_, _| {}),
+                &Stop::new(),
+            )
+            .await;
+            peer_task.await.unwrap();
+            assert!(
+                matches!(recv_res, Err(Error::Cancelled(ref r)) if r == "stopped"),
+                "expected receiver Cancelled(\"stopped\"), got {recv_res:?}"
+            );
+            assert!(names(&dest).is_empty());
+
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        // 3. `accept_text` when sender's `b"stopped"` close overtakes Cancel.
+        {
+            let (sender, receiver) =
+                crate::transport::testing::over_slow_relay(Duration::from_millis(5)).await;
+            let (mut schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+            let words = b"short text";
+            let tid = [11u8; 16];
+            let ck = ContentKey::generate().unwrap();
+            let manifest = Manifest {
+                transfer_id: tid,
+                entries: vec![Entry {
+                    path: vec!["text.txt".into()],
+                    kind: EntryKind::File,
+                    size: words.len() as u64,
+                    hash: Some(*blake3::hash(words).as_bytes()),
+                    mtime: None,
+                }],
+                total_size: words.len() as u64,
+                chunk_size: limits::CHUNK_SIZE,
+            };
+            let signature = skeys.sign(&manifest.signed_bytes());
+            send_control(
+                &mut schan.sealer,
+                &mut schan.send,
+                &Control::Offer {
+                    manifest,
+                    content_key: (*ck.as_bytes()).into(),
+                    signature,
+                    progress: false,
+                    text: true,
+                },
+            )
+            .await
+            .unwrap();
+
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let peer_task = {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let _ = recv_control(&mut schan.opener, &mut schan.recv)
+                        .await
+                        .unwrap();
+                    sender.close(0u32.into(), b"stopped");
+                })
+            };
+            let recv_res = accept_text(&receiver, rchan, offer, &Stop::new()).await;
+            peer_task.await.unwrap();
+            assert!(
+                matches!(recv_res, Err(Error::Cancelled(ref r)) if r == "stopped"),
+                "expected accept_text Cancelled(\"stopped\"), got {recv_res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_entries_rejects_case_colliding_directory_prefixes() {
+        let mk_file = |path: &[&str]| Entry {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            kind: EntryKind::File,
+            size: 1,
+            hash: Some([1u8; 32]),
+            mtime: None,
+        };
+        let mk_dir = |path: &[&str]| Entry {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            kind: EntryKind::Dir,
+            size: 0,
+            hash: None,
+            mtime: None,
+        };
+
+        // Two files in differently-cased intermediate dirs must be rejected (#767).
+        let implicit_collision = [mk_file(&["foo", "a.txt"]), mk_file(&["FOO", "b.txt"])];
+        assert!(matches!(
+            check_entries(implicit_collision.iter()),
+            Err(Error::InvalidOffer(_))
+        ));
+
+        // Explicit Dir vs differently-cased file parent must be rejected (#767).
+        let explicit_collision = [mk_dir(&["Alpha"]), mk_file(&["alpha", "x.txt"])];
+        assert!(matches!(
+            check_entries(explicit_collision.iter()),
+            Err(Error::InvalidOffer(_))
+        ));
+
+        // Nested sub-directory prefix case mismatch must be rejected (#767).
+        let nested_collision = [
+            mk_file(&["root", "Sub", "1.txt"]),
+            mk_file(&["root", "sub", "2.txt"]),
+        ];
+        assert!(matches!(
+            check_entries(nested_collision.iter()),
+            Err(Error::InvalidOffer(_))
+        ));
+
+        // Consistent casing passes.
+        let consistent = [
+            mk_dir(&["Foo"]),
+            mk_file(&["Foo", "a.txt"]),
+            mk_file(&["Foo", "b.txt"]),
+        ];
+        assert!(check_entries(consistent.iter()).is_ok());
+    }
+
+    #[test]
+    fn free_name_truncates_utf8_safely_within_max_segment_bytes() {
+        let dir = std::env::temp_dir().join(format!("td-free-name-255-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let taken = HashSet::new();
+
+        // 255-byte ASCII filename already exists on disk.
+        let ascii_255 = format!("{}.txt", "a".repeat(251));
+        assert_eq!(ascii_255.len(), limits::MAX_SEGMENT_BYTES);
+        std::fs::write(dir.join(&ascii_255), b"old").unwrap();
+        let next = free_name(&dir, &ascii_255, &taken).unwrap();
+        assert!(next.len() <= limits::MAX_SEGMENT_BYTES);
+        assert!(next.ends_with(" (2).txt"));
+        assert!(validate_path(&[next.as_str()]).is_ok());
+
+        // 254-byte multi-byte Turkish UTF-8 filename (`ğ` is 2 bytes).
+        let utf8_254 = format!("{}.txt", "ğ".repeat(125));
+        assert_eq!(utf8_254.len(), 254);
+        std::fs::write(dir.join(&utf8_254), b"old").unwrap();
+        let next_utf8 = free_name(&dir, &utf8_254, &taken).unwrap();
+        assert!(next_utf8.len() <= limits::MAX_SEGMENT_BYTES);
+        assert!(next_utf8.ends_with(" (2).txt"));
+        assert!(validate_path(&[next_utf8.as_str()]).is_ok());
+
+        // Pathological 255-byte extension with 1-byte stem.
+        let huge_ext = format!("x.{}", "b".repeat(253));
+        assert_eq!(huge_ext.len(), limits::MAX_SEGMENT_BYTES);
+        std::fs::write(dir.join(&huge_ext), b"old").unwrap();
+        let next_ext = free_name(&dir, &huge_ext, &taken).unwrap();
+        assert!(next_ext.len() <= limits::MAX_SEGMENT_BYTES);
+        assert!(next_ext.ends_with(" (2)"));
+        assert!(validate_path(&[next_ext.as_str()]).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_message_cap_matches_session_message_cap() {
+        assert_eq!(
+            totaldrop_proto::wire::MAX_CONTROL_MESSAGE,
+            totaldrop_crypto::channel::MAX_SESSION_MESSAGE
+        );
+    }
+
+    #[tokio::test]
+    async fn receive_offer_times_out_against_silent_sender() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (_schan, mut rchan, _skeys, scert) = secure_pair(&sender, &receiver).await;
+        // Sender never sends Control::Offer.
+        let err = receive_offer_with_timeout(&mut rchan, &scert, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert_eq!(err.cause(), crate::error::Cause::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn stop_during_premature_entry_done_drain_is_not_reported_as_success() {
+        let base =
+            std::env::temp_dir().join(format!("td-premature-entry-done-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("big.bin");
+        // Larger than STREAM_WINDOW (8 MiB) so send_entry blocks in QUIC flow control
+        // when the malicious receiver never reads the data stream.
+        std::fs::write(&file, vec![0x42u8; 10 * 1024 * 1024]).unwrap();
+        let (entries, _) = scan(&[file]).unwrap();
+
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let stop = Stop::new();
+        let stop_trigger = stop.clone();
+
+        let recv_task = tokio::spawn(async move {
+            let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+            let tid = offer.transfer_id();
+            send_control(
+                &mut rchan.sealer,
+                &mut rchan.send,
+                &Control::Accept {
+                    transfer_id: tid,
+                    wanted: vec![(0, Vec::new())],
+                    progress: false,
+                },
+            )
+            .await
+            .unwrap();
+            // Send premature EntryDone without reading the 10 MiB uni stream.
+            send_control(
+                &mut rchan.sealer,
+                &mut rchan.send,
+                &Control::EntryDone {
+                    transfer_id: tid,
+                    index: 0,
+                    ok: true,
+                },
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            stop_trigger.stop();
+            // Keep connection alive briefly while sender observes stop.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = rchan;
+        });
+
+        let send_res = send_files_on(
+            &sender,
+            schan,
+            &skeys,
+            entries,
+            false,
+            Arc::new(|_, _| {}),
+            &stop,
+            None,
+        )
+        .await;
+        recv_task.await.unwrap();
+        assert!(
+            matches!(send_res, Err(Error::Stopped)),
+            "stop during premature EntryDone drain must return Err(Stopped), got {send_res:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

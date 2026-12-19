@@ -111,7 +111,7 @@ fn t1_f01_02_version_json_and_string_free() -> TestResult {
     );
     assert_eq!(
         val.get("core_version").and_then(Value::as_str),
-        Some("0.2.0-beta.5")
+        Some("0.2.0-beta.6")
     );
     assert_eq!(
         val.get("msix_version").and_then(Value::as_str),

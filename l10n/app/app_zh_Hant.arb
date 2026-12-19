@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "這組代碼目前未使用：可能輸入錯誤、已過期或已被使用。請向傳送者索取新的代碼。",
   "errorCodeExpired": "代碼在有人使用之前就已過期。請重新傳送以取得新的代碼。",
   "errorBadServer": "伺服器位址無效。必須以 wss:// 開頭。",
+  "errorRateLimited": "嘗試過於頻繁，請稍候片刻再試。",
   "errorConnect": "無法連線到另一部裝置。請確認兩部裝置都已連上網路，然後再試一次。",
   "errorInvalidOffer": "這項傳輸要求違反了安全規則，已被拒絕。",
   "errorStorage": "無法讀取或儲存某個檔案。",
@@ -96,7 +97,7 @@
   "settingsAbout": "關於",
   "settingsAboutBody": "TotalDrop 免費且開放原始碼，依靠捐款營運。採用 GPL-3.0-or-later 授權。",
   "settingsPrivacy": "隱私權",
-  "settingsPrivacyBody": "中介伺服器、中繼伺服器和 Cloudflare 的 STUN 伺服器會看到你的 IP 位址；直接連線時，對方裝置也會看到（除非開啟了隱私模式）。它們都看不到檔案名稱、檔案內容或金鑰，我們的伺服器也不保留記錄。檔案會盡可能在裝置之間直接傳輸，否則經由中繼伺服器；無論哪種方式都是端對端加密。",
+  "settingsPrivacyBody": "中介伺服器、中繼伺服器和 Cloudflare 的 STUN 伺服器會看到你的 IP 位址；直接連線時，對方裝置也會看到（除非開啟了隱私模式）。它們都看不到檔案名稱、檔案內容或金鑰。我們的伺服器自身不保留記錄，但執行這些伺服器的 Cloudflare 會將帶有 IP 位址的要求樣本保留至少 31 天。檔案會盡可能在裝置之間直接傳輸，否則經由中繼伺服器；無論哪種方式都是端對端加密。",
   "privacyMode": "對另一部裝置隱藏我的位址",
   "privacyModeHint": "隱私模式：所有資料都經由中繼伺服器，對方裝置永遠不會知道你的 IP 位址。速度較慢，且對方裝置必須使用同一個中繼伺服器（預設的中繼伺服器即可）。",
   "privacyModeConfirmTitle": "要開啟隱私模式嗎？",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "開啟自動啟動",
   "setupBackgroundSkip": "以後再說",
   "settingsBackground": "背景傳輸",
-  "settingsBackgroundOpen": "電池設定"
+  "settingsBackgroundOpen": "電池設定",
+  "receiveScanQr": "掃描 QR 碼",
+  "receiveScanQrHint": "將相機對準傳送者畫面上的 QR 碼。",
+  "receiveCameraDenied": "未允許存取相機。您仍可輸入或貼上代碼。",
+  "receiveCameraUnavailable": "此裝置沒有可用的相機。請改為輸入或貼上代碼。",
+  "receiveWith": "以 TotalDrop 接收"
 }

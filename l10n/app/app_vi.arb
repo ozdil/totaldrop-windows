@@ -72,6 +72,7 @@
   "errorCodeNotInUse": "Mã này không được sử dụng: có thể đã nhập sai, đã hết hạn hoặc đã được dùng. Hãy xin người gửi một mã mới.",
   "errorCodeExpired": "Mã đã hết hạn trước khi có người dùng. Hãy gửi lại để nhận mã mới.",
   "errorBadServer": "Địa chỉ máy chủ không hợp lệ. Địa chỉ phải bắt đầu bằng wss://.",
+  "errorRateLimited": "Thử quá nhiều lần liên tiếp; hãy đợi một lát rồi thử lại.",
   "errorConnect": "Không thể kết nối với thiết bị kia. Hãy kiểm tra cả hai thiết bị đều đang trực tuyến rồi thử lại.",
   "errorInvalidOffer": "Đề nghị gửi đã vi phạm một quy tắc an toàn nên bị từ chối.",
   "errorStorage": "Không thể đọc hoặc lưu một tệp.",
@@ -96,7 +97,7 @@
   "settingsAbout": "Giới thiệu",
   "settingsAboutBody": "TotalDrop miễn phí và mã nguồn mở, hoạt động nhờ quyên góp. Giấy phép GPL-3.0-or-later.",
   "settingsPrivacy": "Quyền riêng tư",
-  "settingsPrivacyBody": "Máy chủ điểm hẹn, máy chủ chuyển tiếp và máy chủ STUN của Cloudflare thấy địa chỉ IP của bạn, thiết bị kia cũng thấy khi kết nối trực tiếp (trừ khi bật chế độ riêng tư). Không ai trong số đó thấy tên tệp, nội dung hay khóa, và máy chủ của chúng tôi không lưu nhật ký. Tệp đi trực tiếp giữa các thiết bị khi có thể, nếu không thì qua máy chủ chuyển tiếp; dù cách nào cũng được mã hóa đầu cuối.",
+  "settingsPrivacyBody": "Máy chủ điểm hẹn, máy chủ chuyển tiếp và máy chủ STUN của Cloudflare thấy địa chỉ IP của bạn, thiết bị kia cũng thấy khi kết nối trực tiếp (trừ khi bật chế độ riêng tư). Không ai trong số đó thấy tên tệp, nội dung hay khóa. Bản thân máy chủ của chúng tôi không lưu nhật ký, nhưng Cloudflare, nơi vận hành các máy chủ này, lưu giữ một mẫu các yêu cầu kèm địa chỉ IP trong ít nhất 31 ngày. Tệp đi trực tiếp giữa các thiết bị khi có thể, nếu không thì qua máy chủ chuyển tiếp; dù cách nào cũng được mã hóa đầu cuối.",
   "privacyMode": "Ẩn địa chỉ của tôi với thiết bị kia",
   "privacyModeHint": "Chế độ riêng tư: mọi thứ đi qua máy chủ chuyển tiếp, nên thiết bị kia không bao giờ biết địa chỉ IP của bạn. Chậm hơn, và thiết bị kia phải dùng cùng máy chủ chuyển tiếp (máy chủ mặc định đáp ứng điều này).",
   "privacyModeConfirmTitle": "Bật chế độ riêng tư?",
@@ -184,5 +185,10 @@
   "setupBackgroundAutostart": "Mở Tự khởi động",
   "setupBackgroundSkip": "Để sau",
   "settingsBackground": "Truyền ở chế độ nền",
-  "settingsBackgroundOpen": "Cài đặt pin"
+  "settingsBackgroundOpen": "Cài đặt pin",
+  "receiveScanQr": "Quét mã QR",
+  "receiveScanQrHint": "Hướng camera vào mã QR trên màn hình người gửi.",
+  "receiveCameraDenied": "Chưa cho phép truy cập camera. Bạn vẫn có thể nhập hoặc dán mã.",
+  "receiveCameraUnavailable": "Thiết bị này không có camera khả dụng. Hãy nhập hoặc dán mã thay thế.",
+  "receiveWith": "Nhận bằng TotalDrop"
 }
